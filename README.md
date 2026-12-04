@@ -58,3 +58,7 @@ Exemple de relevé fictif sur boucle locale
     }]
 
 Le pilote transmet exclusivement des lectures. Sur le site public, SCADA_MODBUS_CONFIG est absent et le poste utilise le simulateur. [Spécifications Modbus](https://www.modbus.org/modbus-specifications)
+
+## Alarmes de procédé
+
+Le profil Ingénieur configure les règles dans Alarmes. Une règle associe un point nommé à une condition, un seuil ou un état BOOL, une priorité, un délai et une hystérésis. Enregistrer la règle dans le brouillon puis publier dans Versions. Le journal montre la priorité, la date d’apparition, l’état et l’identité qui a acquitté. Les modifications du Designer et des règles utilisent une révision de brouillon. Une sauvegarde concurrente affiche un conflit et préserve le travail déjà enregistré.

@@ -1,3 +1,4 @@
+mod alarms;
 mod identity;
 mod modbus;
 mod plant;
@@ -44,6 +45,14 @@ struct Alarm {
     active: bool,
     acknowledged: bool,
     at: u64,
+    #[serde(default)]
+    rule_id: Option<String>,
+    #[serde(default)]
+    cleared_at: Option<u64>,
+    #[serde(default)]
+    ack_at: Option<u64>,
+    #[serde(default)]
+    ack_by: Option<String>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -53,6 +62,8 @@ struct Project {
     variables: Vec<Value>,
     #[serde(default)]
     views: Vec<ProjectView>,
+    #[serde(default)]
+    alarm_rules: Vec<alarms::Rule>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -100,6 +111,7 @@ impl Project {
             name.is_empty() || names.contains(name) || points.contains_key(name)
         });
 
+        alarms::validate(&self.alarm_rules, points, &names)?;
         Self::validate_shapes(&self.shapes, &valid_binding)?;
         let mut view_ids = BTreeSet::new();
         for view in &self.views {
@@ -182,6 +194,8 @@ struct Snapshot {
     points: BTreeMap<String, Point>,
     alarms: Vec<Alarm>,
     project: Project,
+    #[serde(default)]
+    project_revision: u64,
     versions: Vec<Version>,
     active_version: Option<u64>,
     #[serde(default)]
@@ -225,7 +239,8 @@ impl Snapshot {
             revision: 0,
             points,
             alarms: vec![],
-            project: Project { shapes: vec![], instances, variables: vec![], views: vec![] },
+            project: Project { shapes: vec![], instances, variables: vec![], views: vec![], alarm_rules: vec![] },
+            project_revision: 0,
             versions: vec![],
             active_version: None,
             pending_version: None,
@@ -300,12 +315,15 @@ fn public_snapshot(current: &Snapshot, compact: bool, role: Role) -> Value {
     let mut snapshot = current.clone();
     snapshot.journal.clear();
     if role < Role::Engineer {
+        snapshot.project.alarm_rules.clear();
         snapshot.versions.retain(|version| Some(version.id) == snapshot.active_version);
         if let Some(active) = snapshot.versions.first() {
             snapshot.project = active.project.clone();
         } else {
             snapshot.project = Snapshot::initial().project;
         }
+        snapshot.project.alarm_rules.clear();
+        for version in &mut snapshot.versions { version.project.alarm_rules.clear(); }
         snapshot.pending_version = None;
     }
     if compact {
@@ -315,6 +333,7 @@ fn public_snapshot(current: &Snapshot, compact: bool, role: Role) -> Value {
                 version.project.instances.clear();
                 version.project.variables.clear();
                 version.project.views.clear();
+                version.project.alarm_rules.clear();
             }
         }
     }
@@ -455,10 +474,10 @@ async fn toggle(
                 priority: if unit == "P101" { "Haute" } else { "Moyenne" }.into(),
                 active: true,
                 acknowledged: false,
-                at: now(),
+                at: now(), rule_id: None, cleared_at: None, ack_at: None, ack_by: None,
             });
-        } else if let Some(alarm) = state.alarms.iter_mut().rev().find(|alarm| alarm.name == name && alarm.active) {
-            alarm.active = false;
+        } else if let Some(alarm) = state.alarms.iter_mut().rev().find(|alarm| alarm.name == name && alarm.active && alarm.rule_id.is_none()) {
+            alarms::close(alarm, now());
         }
         Ok(())
     }).await
@@ -474,22 +493,47 @@ async fn acknowledge(
     headers: HeaderMap,
     Json(input): Json<AlarmId>,
 ) -> Result<Json<Value>, Error> {
+    let operator = app.authorize(&headers, Role::Operator).await?.username;
     app.update(&headers, Role::Operator, "Acquittement", &input.id, |state| {
         let alarm = state.alarms.iter_mut().find(|alarm| alarm.id == input.id)
             .ok_or_else(|| missing("Alarme inconnue"))?;
-        alarm.acknowledged = true;
+        if !alarm.acknowledged {
+            alarm.acknowledged = true;
+            alarm.ack_at = Some(now());
+            alarm.ack_by = Some(operator);
+        }
         Ok(())
     }).await
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum DraftUpdate {
+    Revisioned { project: Project, expected_revision: u64 },
+    Legacy(Project),
+}
+
+fn check_project_revision(state: &Snapshot, expected: Option<u64>) -> Result<(), Error> {
+    if expected.is_some_and(|revision| revision != state.project_revision) {
+        return Err(Error(StatusCode::CONFLICT, "Le brouillon a été modifié. Rechargez le projet avant de réessayer.".into()));
+    }
+    Ok(())
 }
 
 async fn project(
     State(app): State<Shared>,
     headers: HeaderMap,
-    Json(input): Json<Project>,
+    Json(input): Json<DraftUpdate>,
 ) -> Result<Json<Value>, Error> {
     app.update(&headers, Role::Engineer, "Enregistrement du brouillon", "Projet", |state| {
+        let (input, expected) = match input {
+            DraftUpdate::Revisioned { project, expected_revision } => (project, Some(expected_revision)),
+            DraftUpdate::Legacy(project) => (project, None),
+        };
+        check_project_revision(state, expected)?;
         input.validate(&state.points)?;
         state.project = input;
+        state.project_revision += 1;
         Ok(())
     }).await
 }
@@ -497,6 +541,7 @@ async fn project(
 #[derive(Deserialize)]
 struct Mode {
     mode: String,
+    expected_revision: Option<u64>,
 }
 
 fn next_version_id(state: &Snapshot) -> Result<u64, Error> {
@@ -561,7 +606,10 @@ async fn version(
     headers: HeaderMap,
     Json(input): Json<Mode>,
 ) -> Result<Json<Value>, Error> {
-    app.update(&headers, Role::Engineer, "Création de version", &input.mode, |state| create_version(state, &input.mode)).await
+    app.update(&headers, Role::Engineer, "Création de version", &input.mode, |state| {
+        check_project_revision(state, input.expected_revision)?;
+        create_version(state, &input.mode)
+    }).await
 }
 
 async fn remove_version(
@@ -581,6 +629,7 @@ async fn restore(
         let version = state.versions.iter().find(|version| version.id == id)
             .ok_or_else(|| missing("Version inconnue"))?;
         state.project = version.project.clone();
+        state.project_revision += 1;
         Ok(())
     }).await
 }
@@ -589,6 +638,7 @@ async fn simulate(app: Shared) {
     let mut tick = tokio::time::interval(Duration::from_secs(1));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut sample_countdown = 0;
+    let mut alarms = alarms::Evaluator::default();
     loop {
         tick.tick().await;
         let mut state = app.current.lock().await;
@@ -611,6 +661,13 @@ async fn simulate(app: Shared) {
         changed |= plant::advance(&mut state.points);
         if changed {
             state.revision += 1;
+        }
+        if let Some(mut updated) = alarms.evaluate(&state, now()) {
+            updated.revision += 1;
+            match save(&app.file, &updated) {
+                Ok(()) => *state = updated,
+                Err(error) => eprintln!("{}", json!({"event":"alarm_save_failed","error":error.to_string()})),
+            }
         }
         drop(state);
         if sample_countdown == 0 {

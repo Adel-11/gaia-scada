@@ -4,9 +4,9 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>GAÏA — Poste de conduite</title>
-  <link rel="stylesheet" href="style.css?v=station-v4">
-  <link rel="stylesheet" href="editor.css?v=station-v4">
-  <link rel="stylesheet" href="operator.css?v=station-v4">
+  <link rel="stylesheet" href="style.css?v=station-v5">
+  <link rel="stylesheet" href="editor.css?v=station-v5">
+  <link rel="stylesheet" href="operator.css?v=station-v5">
   <link rel="stylesheet" href="auth.css?v=2">
 </head>
 <body>
@@ -37,7 +37,25 @@
         <section id="trends-page" class="page" hidden><div id="trend-view"></div></section>
         <section id="gateway-page" class="page" hidden><div id="gateway-view"></div></section>
         <section id="equipment-page" class="page" hidden><div class="section-heading"><div><span class="section-index">INVENTAIRE / 02 UNITÉS</span><h2>Équipements de terrain</h2></div><span class="section-caption">STATION 01</span></div><div id="equipment-cards" class="pump-cards"></div><div class="info-panel"><b>Une station, deux équipements.</b><p>Ouvrez une fiche pour consulter les valeurs, lancer une commande ou modifier une consigne.</p></div></section>
-        <section id="alarms-page" class="page" hidden><div class="section-heading"><div><span class="section-index">JOURNAL / TEMPS RÉEL</span><h2>Centre des alarmes</h2></div><span class="section-caption">ÉTAT ACTUEL DE LA STATION</span></div><div id="alarm-table" class="alarm-table"></div></section>
+        <section id="alarms-page" class="page" hidden><div class="section-heading"><div><span class="section-index">JOURNAL / TEMPS RÉEL</span><h2>Centre des alarmes</h2></div><span class="section-caption">ÉTAT ACTUEL DE LA STATION</span></div><div id="alarm-table" class="alarm-table"></div>
+          <section id="alarm-history" class="alarm-history"><h3>Journal des alarmes</h3><div class="rules-list">Aucun événement.</div></section>
+          <section id="alarm-rules" class="alarm-config" hidden>
+            <header><h3>Règles du brouillon</h3><button data-new-rule type="button">Nouvelle règle</button></header>
+            <div class="rules-list"></div>
+            <form>
+              <label>Variable<select name="name" required></select></label>
+              <label>Message<input name="message" required maxlength="250"></label>
+              <label>Priorité<select name="priority"><option value="low">Basse</option><option value="medium">Moyenne</option><option value="high">Haute</option><option value="critical">Critique</option></select></label>
+              <label>Condition<select name="mode"><option value="high">Au-dessus du seuil</option><option value="low">En dessous du seuil</option><option value="bool_on">BOOL actif</option><option value="bool_off">BOOL inactif</option></select></label>
+              <label>Seuil<input name="threshold" type="number" step="any" value="0"></label>
+              <label>Hystérésis<input name="deadband" type="number" step="any" min="0" value="0"></label>
+              <label>Délai (ms)<input name="delay_ms" type="number" min="0" max="300000" value="0"></label>
+              <label>Activée<input name="enabled" type="checkbox" checked></label>
+              <button type="submit">Enregistrer au brouillon</button>
+            </form>
+            <p role="status"></p>
+          </section>
+        </section>
         <section id="versions-page" class="page" hidden>
           <div class="section-heading"><h2>Historique des versions</h2><div class="version-actions"><button id="publish-cold" class="action-button secondary">Préparer au redémarrage</button><button id="publish-version" class="action-button">Publier le brouillon à chaud</button></div></div>
           <p id="pending-version-status" class="version-status" role="status" aria-live="polite"></p>
@@ -50,7 +68,8 @@
   <div id="alarm-ribbon" class="alarm-ribbon"><span class="ribbon-icon">△</span><strong id="ribbon-title">Aucune alarme active</strong><span id="ribbon-detail">L’installation est sous surveillance</span><button data-goto="alarms">VOIR LES ALARMES ↗</button></div>
   <dialog id="pump-dialog"><div class="dialog-header"><div><span class="section-index">FICHE ÉQUIPEMENT / STATION 01</span><h2 id="dialog-title">Pompe P-101</h2></div><button class="icon-button" id="dialog-close" aria-label="Fermer">×</button></div><p id="dialog-subtitle" class="muted">Commande et surveillance en temps réel.</p><div id="dialog-content"></div></dialog>
   <dialog id="valve-dialog"><div class="dialog-header"><div><span class="section-index">FICHE ÉQUIPEMENT / STATION 01</span><h2>Vanne XV-101</h2></div><button class="icon-button" id="valve-close" aria-label="Fermer">×</button></div><div id="valve-content"></div></dialog>
-  <script src="operator.js?v=station-v4"></script><script src="editor.js?v=station-v4"></script><script src="app.js?v=station-v4"></script>
+  <script src="operator.js?v=station-v5"></script><script src="editor.js?v=station-v5"></script><script src="app.js?v=station-v5"></script>
   <script src="auth.js?v=2"></script>
+  <script src="alarm-rules.js?v=station-v5"></script>
 </body>
 </html>

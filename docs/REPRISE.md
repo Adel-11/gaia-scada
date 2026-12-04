@@ -15,3 +15,9 @@ La démonstration fournit deux pompes simulées, la vue d'exploitation, la table
 
 Pour reprendre après le pilote, vérifier le statut du déploiement dans Coolify et l’URL /healthz, puis ouvrir une fiche pompe, changer une consigne depuis deux sessions, essayer un défaut simulé, acquitter et republier après restauration. Le pont MCP se lance avec les instructions du README.
 Stockage JSON mono-instance. Une exploitation privée doit avoir un seul serveur d'écriture par volume, et tester les bascules hors procédé.
+
+## Livraison opérateur et passerelle
+
+La branche main ajoute une station de transfert avec cuves, pompes, vanne et débit ainsi qu’un historique de procédé et un journal d’exploitation. Le Designer occupe l’espace de travail complet, avec explorateur, variables, onglets de vues, règles, palette, zoom et aperçu. Les vues publiées se consultent dans le synoptique opérateur. Le mode privé initialise les rôles serveur et les sessions sur le volume. Le pilote Modbus TCP accepte une configuration montée côté serveur et se limite aux lectures. Le service public utilise la simulation.
+
+Pour la mise en service de terrain, valider le mappage sur un banc, les interruptions de réseau, les exigences de commande et les procédures locales. Les versions suivantes doivent couvrir les commandes physiques autorisées, les gabarits typés complets avec popups et actions liés à l’objet, les formats Excel et le support d’autres pilotes.

@@ -233,6 +233,7 @@
       const error = await response.json().catch(() => ({}));
       throw new Error(error.error || error.message || `Erreur HTTP ${response.status}`);
     }
+    return response.json();
   }
 
   window.openEditor = (state, onSaved) => {
@@ -257,6 +258,7 @@
     let pending = false;
     let live = false;
     let connected = false;
+    let projectRevision = state?.project_revision ?? 0;
     let zoom = 0;
     let timer;
     let previewSession;
@@ -929,9 +931,10 @@
       [...dialog.querySelectorAll("button, input, select")].forEach(control => { control.disabled = true; });
       drawing.style.pointerEvents = "none";
       try {
-        await send("/api/project", "PUT", savedProject);
+        const saved = await send("/api/project", "PUT", { project:savedProject, expected_revision:projectRevision });
+        projectRevision = saved.project_revision;
         dirty = false;
-        if (hot) await send("/api/versions", "POST", { mode: "hot" });
+        if (hot) await send("/api/versions", "POST", { mode: "hot", expected_revision:projectRevision });
         inform(hot ? "Version activée." : "Brouillon enregistré.");
         await onSaved?.();
       } catch (error) {
