@@ -62,3 +62,7 @@ Le pilote transmet exclusivement des lectures. Sur le site public, SCADA_MODBUS_
 ## Alarmes de procédé
 
 Le profil Ingénieur configure les règles dans Alarmes. Une règle associe un point nommé à une condition, un seuil ou un état BOOL, une priorité, un délai et une hystérésis. Enregistrer la règle dans le brouillon puis publier dans Versions. Le journal montre la priorité, la date d’apparition, l’état et l’identité qui a acquitté. Les modifications du Designer et des règles utilisent une révision de brouillon. Une sauvegarde concurrente affiche un conflit et préserve le travail déjà enregistré.
+
+## Tables Excel
+
+Le menu Tables CSV et Excel du Designer importe et exporte les tables de variables et de liaisons au format .xlsx. Le premier onglet doit reprendre les en-têtes du fichier exporté. Les champs sont traités comme des valeurs et les formules sont refusées. Les vues complètes restent disponibles en JSON.

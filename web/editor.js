@@ -839,7 +839,7 @@
     button("Importer SVG", () => svgInput.click());
 
     function download(filename, content, type) {
-      const url = URL.createObjectURL(new Blob([content], { type }));
+      const url = URL.createObjectURL(content instanceof Blob ? content : new Blob([content], { type }));
       const link = element("a");
       link.href = url;
       link.download = filename;
@@ -884,7 +884,7 @@
     }
 
     const tableTools = element("details", "", "gaia-ed-tables");
-    tableTools.append(element("summary", "Tables CSV"));
+    tableTools.append(element("summary", "Tables CSV et Excel"));
     const tableActions = element("div", "", "gaia-ed-actions");
     tableTools.append(tableActions);
     tools.append(tableTools);
@@ -892,7 +892,7 @@
     function csvActions(label, filename, header, importRows, exportRows) {
       const input = element("input");
       input.type = "file";
-      input.accept = ".csv,text/csv";
+      input.accept = ".csv,text/csv,.xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
       input.hidden = true;
       input.addEventListener("change", async () => {
         const file = input.files[0];
@@ -900,7 +900,7 @@
         if (!file || pending) return;
         if (file.size > 2_000_000) { inform("Le fichier dépasse 2 Mo."); return; }
         try {
-          const rows = readCsv(await file.text(), header);
+          const rows = /\.xlsx$/i.test(file.name) ? await window.gaiaWorkbook.readSheet(file, header) : readCsv(await file.text(), header);
           if (pending || !dialog.open) return;
           const candidate = structuredClone(project);
           importRows(candidate, rows);
@@ -916,7 +916,8 @@
       });
       tableActions.append(input);
       button(`Importer ${label}`, () => input.click(), tableActions);
-      button(`Exporter ${label}`, () => download(filename, writeCsv(header, exportRows()), "text/csv;charset=utf-8"), tableActions);
+      button(`Exporter ${label} en CSV`, () => download(filename, writeCsv(header, exportRows()), "text/csv;charset=utf-8"), tableActions);
+      button(`Exporter ${label} en Excel`, () => download(filename.replace(/\.csv$/, ".xlsx"), window.gaiaWorkbook.makeSheet(header, exportRows())), tableActions);
     }
 
     csvActions("les liaisons", "gaia-liaisons.csv", bindingHeader, importBindings, () =>
