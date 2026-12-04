@@ -7,6 +7,67 @@
   const safePath = value => typeof value === "string" && value.length <= 2000 && /^[\s.,+\-\dEeMmZzLlHhVvCcSsQqTtAa]*$/.test(value);
   const numeric = (value, fallback) => Number.isFinite(Number(value)) ? Number(value) : fallback;
   const shapeId = () => Array.from(crypto.getRandomValues(new Uint32Array(4)), value => value.toString(16).padStart(8, "0")).join("");
+  const bindingHeader = ["instance", "champ", "variable"];
+  const variableHeader = ["nom", "definition_json"];
+  const variableName = variable => typeof variable === "string" ? variable : variable?.name ?? variable?.id;
+  const formula = /^[\s]*[=+\-@]|^[\t\r\n]/;
+
+  function writeCsv(header, rows) {
+    const quote = value => {
+      const cell = String(value);
+      const escaped = formula.test(cell) || cell.startsWith("'") ? "'" + cell : cell;
+      return '"' + escaped.replaceAll('"', '""') + '"';
+    };
+    return "\uFEFF" + [header, ...rows].map(row => row.map(quote).join(";")).join("\r\n") + "\r\n";
+  }
+
+  function readCsv(raw, header) {
+    const content = raw.replace(/^\uFEFF/, "");
+    const firstLine = content.split(/\r?\n/, 1)[0];
+    const separator = firstLine.includes(";") ? ";" : ",";
+    const rows = [];
+    let row = [];
+    let cell = "";
+    let quoted = false;
+    let closed = false;
+
+    function endCell() {
+      if (cell.startsWith("'") && (cell.startsWith("''") || formula.test(cell.slice(1)))) cell = cell.slice(1);
+      row.push(cell);
+      cell = "";
+      closed = false;
+    }
+
+    for (let index = 0; index < content.length; index++) {
+      const character = content[index];
+      if (quoted) {
+        if (character !== '"') cell += character;
+        else if (content[index + 1] === '"') { cell += '"'; index++; }
+        else { quoted = false; closed = true; }
+      } else if (character === separator) {
+        endCell();
+      } else if (character === "\r" || character === "\n") {
+        endCell();
+        if (row.length > 1 || row[0] !== "") rows.push(row);
+        row = [];
+        if (character === "\r" && content[index + 1] === "\n") index++;
+      } else if (closed || (character === '"' && cell)) {
+        throw new Error("Guillémets CSV mal placés.");
+      } else if (character === '"') {
+        quoted = true;
+      } else {
+        cell += character;
+      }
+    }
+    if (quoted) throw new Error("Une cellule CSV contient des guillemets non fermés.");
+    if (row.length || cell || closed) { endCell(); rows.push(row); }
+    const actual = rows.shift();
+    if (!actual || actual.length !== header.length || header.some((name, index) => actual[index].trim() !== name)) {
+      throw new Error(`Colonnes attendues : ${header.join(" ; ")}.`);
+    }
+    if (rows.some(cells => cells.length !== header.length)) throw new Error("Une ligne CSV contient un nombre de colonnes incorrect.");
+    return rows;
+  }
   const fields = [
     ["x", "Position X", "number"], ["y", "Position Y", "number"],
     ["w", "Largeur", "number"], ["h", "Hauteur", "number"],
@@ -48,9 +109,7 @@
     function variableNames() {
       const variables = [...project.variables, ...Object.keys(state.points ?? {})];
       if (Array.isArray(state.variables)) variables.push(...state.variables);
-      return [...new Set(variables.map(variable =>
-        typeof variable === "string" ? variable : variable?.name ?? variable?.id
-      ).filter(name => typeof name === "string" && name))].sort();
+      return [...new Set(variables.map(variableName).filter(name => typeof name === "string" && name))].sort();
     }
     const undoStack = [];
     const redoStack = [];
@@ -334,14 +393,92 @@
     });
     button("Importer JSON", () => fileInput.click());
     tools.append(fileInput);
-    button("Exporter JSON", () => {
-      const url = URL.createObjectURL(new Blob([JSON.stringify(project, null, 2)], { type: "application/json" }));
+
+    function download(filename, content, type) {
+      const url = URL.createObjectURL(new Blob([content], { type }));
       const link = element("a");
       link.href = url;
-      link.download = "gaia-scada-projet.json";
+      link.download = filename;
       link.click();
       setTimeout(() => URL.revokeObjectURL(url), 1000);
-    });
+    }
+
+    button("Exporter JSON", () => download("gaia-scada-projet.json", JSON.stringify(project, null, 2), "application/json"));
+
+    function importBindings(candidate, rows) {
+      const instances = new Map(candidate.instances.map(instance => [instance.id, instance]));
+      const knownVariables = new Set(variableNames());
+      const seen = new Set();
+      for (const [id, field, name] of rows) {
+        const instance = instances.get(id);
+        const pair = JSON.stringify([id, field]);
+        if (!instance || !Object.hasOwn(instance.bindings ?? {}, field)) throw new Error(`Champ inconnu : ${id} / ${field}.`);
+        if (seen.has(pair)) throw new Error(`Champ en double : ${id} / ${field}.`);
+        if (name && !knownVariables.has(name) && name !== instance.bindings[field]) throw new Error(`Variable inconnue : ${name}.`);
+        seen.add(pair);
+        instance.bindings[field] = name;
+      }
+    }
+
+    function importVariables(candidate, rows) {
+      const variables = new Map(candidate.variables.map(variable => [variableName(variable), variable]));
+      const seen = new Set();
+      for (const [name, serialized] of rows) {
+        if (!name.trim() || seen.has(name)) throw new Error(`Nom de variable vide ou en double : ${name}.`);
+        let variable = name;
+        if (serialized) {
+          try { variable = JSON.parse(serialized); }
+          catch { throw new Error(`Définition JSON invalide : ${name}.`); }
+        }
+        if (typeof variable !== "string" && !isRecord(variable) || variableName(variable) !== name) {
+          throw new Error(`La définition doit correspondre au nom ${name}.`);
+        }
+        seen.add(name);
+        variables.set(name, variable);
+      }
+      candidate.variables = [...variables.values()];
+    }
+
+    const tableTools = element("details", "", "gaia-ed-tables");
+    tableTools.append(element("summary", "Tables CSV"));
+    const tableActions = element("div", "", "gaia-ed-actions");
+    tableTools.append(tableActions);
+    tools.append(tableTools);
+
+    function csvActions(label, filename, header, importRows, exportRows) {
+      const input = element("input");
+      input.type = "file";
+      input.accept = ".csv,text/csv";
+      input.hidden = true;
+      input.addEventListener("change", async () => {
+        const file = input.files[0];
+        input.value = "";
+        if (!file || pending) return;
+        if (file.size > 2_000_000) { inform("Le fichier dépasse 2 Mo."); return; }
+        try {
+          const rows = readCsv(await file.text(), header);
+          if (pending || !dialog.open) return;
+          const candidate = structuredClone(project);
+          importRows(candidate, rows);
+          if (rows.length) {
+            snapshot();
+            project = candidate;
+            render();
+          }
+          inform(`${rows.length} ligne(s) importée(s).`);
+        } catch (error) {
+          inform(error.message);
+        }
+      });
+      tableActions.append(input);
+      button(`Importer ${label}`, () => input.click(), tableActions);
+      button(`Exporter ${label}`, () => download(filename, writeCsv(header, exportRows()), "text/csv;charset=utf-8"), tableActions);
+    }
+
+    csvActions("les liaisons", "gaia-liaisons.csv", bindingHeader, importBindings, () =>
+      project.instances.flatMap(instance => Object.entries(instance.bindings ?? {}).map(([field, name]) => [instance.id, field, name])));
+    csvActions("les variables", "gaia-variables.csv", variableHeader, importVariables, () =>
+      project.variables.filter(variable => typeof variableName(variable) === "string").map(variable => [variableName(variable), JSON.stringify(variable)]));
 
     async function save(hot) {
       if (pending) return;

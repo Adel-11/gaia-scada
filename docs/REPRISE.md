@@ -8,3 +8,9 @@ Lire ENCYCLOPEDIE.md dans ce dossier pour le périmètre cible. Le dépôt publi
 - web/app.js contient le poste opérateur, web/editor.js l'édition vectorielle et la liaison par nom de point. Consulter les réponses de /api/state et la validation dans src/main.rs en cas d'évolution de schéma.
 - Les contrôles de version du simulateur se vérifient avec deux clients. La recette de déploiement vérifie ensuite /healthz, /api/state, les fichiers statiques et les interactions principales.
 - Priorités après le prototype : gérer les comptes et les droits côté serveur, enrichir les objets et les vues, valider les imports/exports Excel et CSV, ajouter le MCP authentifié, tester le stockage et les transitions de version, ajouter les pilotes et le diagnostic. Voir la recette et les règles de mise en service dans l'encyclopédie.
+
+## Périmètre livré et suite
+
+La démonstration fournit deux pompes simulées, la vue d'exploitation, la table d'instances avec liaisons par nom, un éditeur SVG de primitives, des échanges JSON/CSV, des acquittements, des versions à chaud et un pont MCP stdio. Les droits internes, l'import/export Excel natif, le déploiement à froid, la gestion de rétention par version, les pilotes PLC et les bibliothèques et popups paramétrables restent à implémenter. Prioriser les pilotes et les droits avec une cible de test isolée. Le simulateur seul est exposé au domaine public.
+
+Pour reprendre après le pilote, vérifier le statut du déploiement dans Coolify et l’URL /healthz, puis ouvrir une fiche pompe, changer une consigne depuis deux sessions, essayer un défaut simulé, acquitter et republier après restauration. Le pont MCP se lance avec les instructions du README.

@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>GAÏA — Poste de conduite</title>
   <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="editor.css">
 </head>
 <body>
   <div class="shell">
@@ -18,6 +19,7 @@
       </nav>
       <div class="rail-label tools-label">CONCEPTION</div>
       <button id="editor-open" class="nav"><span>⌘</span> Éditeur de vues <i>↗</i></button>
+      <button class="nav" data-page="versions"><span>↶</span> Versions</button>
       <div class="rail-bottom"><span class="pulse"></span><div>Passerelle locale<small id="connection-label">Connexion en cours</small></div></div>
     </aside>
     <main class="main">
@@ -26,15 +28,19 @@
         <section class="page-head"><div><div class="eyebrow"><span></span> STATION 01 / POSTE DE CONDUITE</div><h1 id="page-title">Vue d’ensemble<span>.</span></h1><p id="page-subtitle">Surveillez les équipements et l’état de votre installation.</p></div><div class="head-meta"><span>INSTALLATION LOCALE</span><strong id="clock">--:--:--</strong><small id="date">—</small></div></section>
         <div id="notice" class="notice" role="status" hidden></div>
         <section id="overview-page" class="page">
-          <div class="metrics"><article class="metric"><span>ÉQUIPEMENTS</span><strong>02 <small>unités</small></strong><p>Station de pompage</p></article><article class="metric"><span>EN MARCHE</span><strong id="running-count">— <small>/ 02</small></strong><p><b class="status-dot green"></b> Pompes actives</p></article><article class="metric"><span>ALARMES ACTIVES</span><strong id="alarm-count">—</strong><p><b class="status-dot orange"></b> À surveiller</p></article><article class="metric"><span>RÉVISION PROJET</span><strong id="revision">—</strong><p>Données actualisées en continu</p></article></div>
+          <div class="metrics"><article class="metric"><span>ÉQUIPEMENTS</span><strong>02 <small>unités</small></strong><p>Station de pompage</p></article><article class="metric"><span>EN MARCHE</span><strong id="running-count">— <small>/ 02</small></strong><p><b class="status-dot green"></b> Pompes actives</p></article><article class="metric"><span>ALARMES ACTIVES</span><strong id="alarm-count">—</strong><p><b class="status-dot orange"></b> À surveiller</p></article><article class="metric"><span>VERSION ACTIVE</span><strong id="revision">—</strong><p>Données actualisées en continu</p></article></div>
           <div class="section-heading"><div><span class="section-index">01 / PROCÉDÉ</span><h2>Station de pompage</h2></div><span class="section-caption">SCHÉMA DE PRINCIPE <b>↗</b></span></div>
           <div class="process-card"><div class="process-top"><div><span class="tag">P&ID SIMPLIFIÉ</span><span class="muted"> Circuit de transfert · eau industrielle</span></div><span class="legend"><i></i> CIRCUIT ACTIF</span></div><div class="process-visual"><div class="vessel"><span>RÉSERVOIR</span><div class="tank"><div></div></div><small>ALIMENTATION</small></div><div class="pipe-horizontal left-pipe"></div><div class="pump-stack"><button class="pump-node" data-pump="P101"><span class="pump-symbol">◉</span><span><b>P-101</b><small>Pompe principale</small></span><em id="node-P101">—</em><span class="node-arrow">↗</span></button><button class="pump-node" data-pump="P102"><span class="pump-symbol">◉</span><span><b>P-102</b><small>Pompe secondaire</small></span><em id="node-P102">—</em><span class="node-arrow">↗</span></button></div><div class="pipe-horizontal right-pipe"></div><div class="destination"><span class="destination-icon">↗</span><b>VERS RÉSEAU</b><small>REFOULEMENT</small></div></div><div class="process-footer"><span><b>●</b> DONNÉES DE DÉMONSTRATION</span><span>SÉLECTIONNEZ UNE POMPE POUR AGIR <b>↗</b></span></div></div>
           <div class="section-heading compact"><div><span class="section-index">02 / ÉQUIPEMENTS</span><h2>Pompes de transfert</h2></div><button class="text-button" data-goto="equipment">TOUS LES ÉQUIPEMENTS ↗</button></div><div id="pump-cards" class="pump-cards"></div>
         </section>
         <section id="equipment-page" class="page" hidden><div class="section-heading"><div><span class="section-index">INVENTAIRE / 02 UNITÉS</span><h2>Équipements de terrain</h2></div><span class="section-caption">STATION 01</span></div><div id="equipment-cards" class="pump-cards"></div><div class="info-panel"><b>Une station, deux équipements.</b><p>Ouvrez une fiche pour consulter les valeurs, lancer une commande ou modifier une consigne.</p></div></section>
         <section id="alarms-page" class="page" hidden><div class="section-heading"><div><span class="section-index">JOURNAL / TEMPS RÉEL</span><h2>Centre des alarmes</h2></div><span class="section-caption">ÉTAT ACTUEL DE LA STATION</span></div><div id="alarm-table" class="alarm-table"></div></section>
+        <section id="versions-page" class="page" hidden>
+          <div class="section-heading"><h2>Historique des versions</h2><button id="publish-version" class="action-button">Publier le brouillon à chaud</button></div>
+          <div id="versions-table" class="alarm-table"></div>
+        </section>
       </div>
-      <footer class="footer"><span>GAÏA <b>●</b> POSTE DE CONDUITE</span><span>PROTOTYPE LOCAL · DONNÉES SIMULÉES</span><span id="footer-revision">RÉV. —</span></footer>
+      <footer class="footer"><span>GAÏA <b>●</b> POSTE DE CONDUITE</span><span>DÉMONSTRATION · DONNÉES SIMULÉES</span><span id="footer-revision">RÉV. —</span></footer>
     </main>
   </div>
   <div id="alarm-ribbon" class="alarm-ribbon"><span class="ribbon-icon">△</span><strong id="ribbon-title">Aucune alarme active</strong><span id="ribbon-detail">L’installation est sous surveillance</span><button data-goto="alarms">VOIR LES ALARMES ↗</button></div>

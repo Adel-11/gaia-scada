@@ -1,5 +1,5 @@
 use axum::{
-    extract::{DefaultBodyLimit, Path, State},
+    extract::{DefaultBodyLimit, Path, Query, State},
     http::{header, HeaderMap, StatusCode},
     response::{IntoResponse, Response},
     routing::{get, post, put},
@@ -9,7 +9,7 @@ use base64::{engine::general_purpose::STANDARD, Engine};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     env, fs,
     io::{self, Write},
     path::{Path as FsPath, PathBuf},
@@ -33,6 +33,8 @@ struct Alarm {
     id: String,
     name: String,
     message: String,
+    #[serde(default)]
+    priority: String,
     active: bool,
     acknowledged: bool,
     at: u64,
@@ -43,6 +45,81 @@ struct Project {
     shapes: Vec<Value>,
     instances: Vec<Value>,
     variables: Vec<Value>,
+}
+
+const STARTUP_SETPOINT: f64 = 5.0;
+const MAX_ALARMS: usize = 256;
+const MAX_VERSIONS: usize = 32;
+const MAX_PROJECT_BYTES: usize = 128 * 1024;
+const MAX_PROJECT_ITEMS: usize = 256;
+const MAX_INSTANCE_BINDINGS: usize = 32;
+
+fn valid_name(name: &str) -> bool {
+    !name.is_empty() && name.len() <= 128 && name.trim() == name
+        && !name.chars().any(char::is_control)
+}
+
+impl Project {
+    fn validate(&self, points: &BTreeMap<String, Point>) -> Result<(), Error> {
+        if [self.shapes.len(), self.instances.len(), self.variables.len()]
+            .into_iter().any(|count| count > MAX_PROJECT_ITEMS)
+            || serde_json::to_vec(self).map_or(true, |data| data.len() > MAX_PROJECT_BYTES)
+        {
+            return Err(invalid("Projet trop volumineux"));
+        }
+
+        let mut names = BTreeSet::new();
+        for variable in &self.variables {
+            let name = variable.as_str()
+                .or_else(|| variable.get("name").or_else(|| variable.get("id")).and_then(Value::as_str))
+                .filter(|name| valid_name(name))
+                .ok_or_else(|| invalid("Nom de variable invalide"))?;
+            if !names.insert(name) {
+                return Err(invalid("Variable en double"));
+            }
+        }
+        let valid_binding = |reference: &Value| reference.as_str().is_some_and(|name| {
+            name.is_empty() || names.contains(name) || points.contains_key(name)
+        });
+
+        let mut shape_ids = BTreeSet::new();
+        for shape in &self.shapes {
+            let id = shape.get("id").and_then(Value::as_str)
+                .filter(|name| valid_name(name))
+                .ok_or_else(|| invalid("Identifiant de forme invalide"))?;
+            let kind = shape.get("type").and_then(Value::as_str);
+            if !shape_ids.insert(id)
+                || !matches!(kind, Some("rect" | "ellipse" | "line" | "text" | "path"))
+                || shape.get("binding").is_some_and(|binding| !valid_binding(binding))
+            {
+                return Err(invalid("Forme ou liaison invalide"));
+            }
+            if kind == Some("path") && !shape.get("d").and_then(Value::as_str).is_some_and(|path| {
+                path.len() <= 2000 && path.chars().all(|ch| {
+                    ch.is_ascii_digit() || ch.is_whitespace() || ".,+-EeMmZzLlHhVvCcSsQqTtAa".contains(ch)
+                })
+            }) {
+                return Err(invalid("Chemin SVG invalide"));
+            }
+        }
+
+        let mut instance_ids = BTreeSet::new();
+        for instance in &self.instances {
+            let id = instance.get("id").and_then(Value::as_str)
+                .filter(|name| valid_name(name))
+                .ok_or_else(|| invalid("Identifiant d’instance invalide"))?;
+            let bindings = instance.get("bindings").and_then(Value::as_object)
+                .ok_or_else(|| invalid("Liaisons d’instance invalides"))?;
+            if !instance_ids.insert(id)
+                || !instance.get("type").and_then(Value::as_str).is_some_and(valid_name)
+                || bindings.len() > MAX_INSTANCE_BINDINGS
+                || bindings.iter().any(|(name, binding)| !valid_name(name) || !valid_binding(binding))
+            {
+                return Err(invalid("Instance ou liaison invalide"));
+            }
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -74,7 +151,7 @@ impl Snapshot {
                 ("Defaut", json!(false), false),
                 ("Pression", json!(0.0), false),
                 ("Vitesse", json!(0.0), false),
-                ("Consigne", json!(5.0), true),
+                ("Consigne", json!(STARTUP_SETPOINT), true),
             ] {
                 points.insert(
                     format!("{id}.{suffix}"),
@@ -199,8 +276,27 @@ fn change_point(point: &mut Point, value: Value) {
     }
 }
 
-async fn read_state(State(app): State<Shared>) -> Json<Snapshot> {
-    Json(app.current.lock().await.clone())
+#[derive(Deserialize)]
+struct StateQuery {
+    #[serde(default)]
+    compact: bool,
+}
+
+async fn read_state(
+    State(app): State<Shared>,
+    Query(query): Query<StateQuery>,
+) -> impl IntoResponse {
+    let mut snapshot = app.current.lock().await.clone();
+    if query.compact {
+        for version in &mut snapshot.versions {
+            if Some(version.id) != snapshot.active_version {
+                version.project.shapes.clear();
+                version.project.instances.clear();
+                version.project.variables.clear();
+            }
+        }
+    }
+    ([(header::CACHE_CONTROL, "no-store")], Json(snapshot))
 }
 
 #[derive(Deserialize)]
@@ -255,12 +351,18 @@ async fn toggle(
         let active = point.value != true;
         change_point(point, json!(active));
         if active {
+            while state.alarms.len() >= MAX_ALARMS {
+                let index = state.alarms.iter().position(|alarm| !alarm.active && alarm.acknowledged)
+                    .ok_or_else(|| Error(StatusCode::CONFLICT, "Historique des alarmes plein".into()))?;
+                state.alarms.remove(index);
+            }
             let run = state.points.get_mut(&format!("{unit}.Marche")).expect("simulated pump run point");
             change_point(run, json!(false));
             state.alarms.push(Alarm {
-                id: format!("{unit}-{}-{}", now(), state.alarms.len()),
+                id: format!("{unit}-{}-{}", now(), state.revision),
                 name,
                 message: format!("Défaut simulé de la pompe {unit}"),
+                priority: if unit == "P101" { "Haute" } else { "Moyenne" }.into(),
                 active: true,
                 acknowledged: false,
                 at: now(),
@@ -296,6 +398,7 @@ async fn project(
     Json(input): Json<Project>,
 ) -> Result<Json<Snapshot>, Error> {
     app.update(&headers, |state| {
+        input.validate(&state.points)?;
         state.project = input;
         Ok(())
     }).await
@@ -317,6 +420,10 @@ async fn version(
             "deploy" | "publish" | "hot" => true,
             _ => return Err(invalid("Mode de version invalide")),
         };
+        if state.versions.len() >= MAX_VERSIONS {
+            return Err(Error(StatusCode::CONFLICT, "Limite des versions atteinte".into()));
+        }
+        state.project.validate(&state.points)?;
         let id = state.versions.last().map_or(1, |version| version.id + 1);
         state.versions.push(Version {
             id,
@@ -371,6 +478,41 @@ async fn simulate(app: Shared) {
     }
 }
 
+fn reset_simulator_on_startup(state: &mut Snapshot) -> io::Result<()> {
+    let transient: BTreeSet<_> = state.active_version
+        .and_then(|id| state.versions.iter().find(|version| version.id == id))
+        .into_iter()
+        .flat_map(|version| &version.project.variables)
+        .filter(|variable| variable.get("persist") == Some(&Value::Bool(false)))
+        .filter_map(|variable| variable.get("name").or_else(|| variable.get("id")))
+        .filter_map(Value::as_str)
+        .collect();
+    let mut changed = false;
+    for unit in ["P101", "P102"] {
+        let run = state.points.get_mut(&format!("{unit}.Marche"))
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "Missing simulator run point"))?;
+        changed |= run.value != false;
+        change_point(run, json!(false));
+        let name = format!("{unit}.Consigne");
+        if transient.contains(name.as_str()) {
+            let point = state.points.get_mut(&name)
+                .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "Missing simulator setpoint"))?;
+            changed |= point.value != json!(STARTUP_SETPOINT);
+            change_point(point, json!(STARTUP_SETPOINT));
+        }
+        state.points.entry(format!("{unit}.Vitesse")).or_insert(Point {
+            value: json!(0.0),
+            revision: 0,
+            quality: "good".into(),
+            writable: false,
+        });
+    }
+    if changed {
+        state.revision += 1;
+    }
+    Ok(())
+}
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let file = PathBuf::from(env::var("SCADA_DATA_FILE").unwrap_or_else(|_| "data/state.json".into()));
@@ -379,16 +521,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Snapshot::initial(),
         Err(error) => return Err(error.into()),
     };
-    for unit in ["P101", "P102"] {
-        let run = state.points.get_mut(&format!("{unit}.Marche")).ok_or("Missing simulator run point")?;
-        change_point(run, json!(false));
-        state.points.entry(format!("{unit}.Vitesse")).or_insert(Point {
-            value: json!(0.0),
-            revision: 0,
-            quality: "good".into(),
-            writable: false,
-        });
-    }
+    reset_simulator_on_startup(&mut state)?;
     let credential = env::var("SCADA_PASSWORD").ok().filter(|password| !password.is_empty()).map(|password| {
         let user = env::var("SCADA_USERNAME").unwrap_or_else(|_| "admin".into());
         format!("{user}:{password}").into_bytes()
@@ -415,3 +548,45 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn startup_uses_published_setpoint_persistence() {
+        let mut state = Snapshot::initial();
+        state.project.variables.push(json!({"name": "P102.Consigne", "persist": false}));
+        let mut published = state.project.clone();
+        published.variables = vec![json!({"name": "P101.Consigne", "persist": false})];
+        state.versions.push(Version { id: 1, mode: "deploy".into(), created_at: 0, project: published });
+        state.active_version = Some(1);
+        change_point(state.points.get_mut("P101.Consigne").unwrap(), json!(8.0));
+        change_point(state.points.get_mut("P102.Consigne").unwrap(), json!(7.0));
+        change_point(state.points.get_mut("P101.Marche").unwrap(), json!(true));
+
+        reset_simulator_on_startup(&mut state).unwrap();
+
+        assert_eq!(state.points["P101.Consigne"].value, json!(STARTUP_SETPOINT));
+        assert_eq!(state.points["P102.Consigne"].value, json!(7.0));
+        assert_eq!(state.points["P101.Marche"].value, json!(false));
+    }
+
+    #[test]
+    fn accepts_builtin_and_project_binding_targets() {
+        let mut state = Snapshot::initial();
+        state.project.variables.push(json!({"name": "Niveau cuve"}));
+        state.project.shapes.push(json!({"id":"shape-1", "type":"text", "binding":"Niveau cuve"}));
+        assert!(state.project.validate(&state.points).is_ok());
+    }
+
+    #[test]
+    fn rejects_unknown_binding_and_duplicate_shape() {
+        let mut state = Snapshot::initial();
+        let shape = json!({"id":"shape-1", "type":"text", "binding":"P102.Pression"});
+        state.project.shapes.push(json!({"id":"shape-1", "type":"text", "binding":"absent"}));
+        assert!(matches!(state.project.validate(&state.points), Err(Error(StatusCode::UNPROCESSABLE_ENTITY, _))));
+        state.project.shapes = vec![shape.clone(), shape];
+        assert!(state.project.validate(&state.points).is_err());
+    }
+}

@@ -34,6 +34,9 @@
 .gaia-ed-header { justify-content: space-between; }
 .gaia-ed-header h2 { margin: 0; font-size: 19px; }
 .gaia-ed-tools { background: #101f26; }
+.gaia-ed-tables summary { cursor: pointer; padding: 7px 11px; }
+.gaia-ed-tables[open] { flex-basis: 100%; }
+.gaia-ed-tables .gaia-ed-actions { padding-top: 6px; }
 
 .gaia-editor button {
   padding: 7px 11px;
