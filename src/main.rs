@@ -2,7 +2,7 @@ use axum::{
     extract::{DefaultBodyLimit, Path, Query, State},
     http::{header, HeaderMap, StatusCode},
     response::{IntoResponse, Response},
-    routing::{get, post, put},
+    routing::{delete, get, post, put},
     Json, Router,
 };
 use base64::{engine::general_purpose::STANDARD, Engine};
@@ -139,6 +139,10 @@ struct Snapshot {
     project: Project,
     versions: Vec<Version>,
     active_version: Option<u64>,
+    #[serde(default)]
+    pending_version: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    next_version_id: Option<u64>,
 }
 
 impl Snapshot {
@@ -177,6 +181,8 @@ impl Snapshot {
             project: Project { shapes: vec![], instances, variables: vec![] },
             versions: vec![],
             active_version: None,
+            pending_version: None,
+            next_version_id: None,
         }
     }
 }
@@ -409,33 +415,77 @@ struct Mode {
     mode: String,
 }
 
+fn next_version_id(state: &Snapshot) -> Result<u64, Error> {
+    match state.next_version_id {
+        Some(id) => Ok(id),
+        None => state.versions.iter().map(|version| version.id).max().unwrap_or_default()
+            .checked_add(1).ok_or_else(|| invalid("Identifiants de version épuisés")),
+    }
+}
+
+fn create_version(state: &mut Snapshot, mode: &str) -> Result<(), Error> {
+    let mode = match mode {
+        "draft" | "save" => "draft",
+        "deploy" | "publish" | "hot" => "deploy",
+        "cold" => "cold",
+        _ => return Err(invalid("Mode de version invalide")),
+    };
+    if state.versions.len() >= MAX_VERSIONS {
+        return Err(Error(StatusCode::CONFLICT, "Limite des versions atteinte".into()));
+    }
+    state.project.validate(&state.points)?;
+    let id = next_version_id(state)?;
+    state.next_version_id = Some(id.checked_add(1)
+        .ok_or_else(|| invalid("Identifiants de version épuisés"))?);
+    state.versions.push(Version { id, mode: mode.into(), created_at: now(), project: state.project.clone() });
+    match mode {
+        "deploy" => {
+            state.active_version = Some(id);
+            state.pending_version = None;
+        }
+        "cold" => state.pending_version = Some(id),
+        _ => {}
+    }
+    Ok(())
+}
+
+fn prune_version(state: &mut Snapshot, id: u64) -> Result<(), Error> {
+    if state.active_version == Some(id) || state.pending_version == Some(id) {
+        return Err(Error(StatusCode::CONFLICT, "Version active ou en attente".into()));
+    }
+    let index = state.versions.iter().position(|version| version.id == id)
+        .ok_or_else(|| missing("Version inconnue"))?;
+    state.next_version_id = Some(next_version_id(state)?);
+    state.versions.remove(index);
+    Ok(())
+}
+
+fn activate_pending(state: &mut Snapshot) -> io::Result<bool> {
+    let Some(id) = state.pending_version else { return Ok(false); };
+    let pending = state.versions.iter().find(|version| version.id == id && version.mode == "cold")
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "Missing pending simulator version"))?;
+    pending.project.validate(&state.points)
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error.1))?;
+    state.active_version = Some(id);
+    state.pending_version = None;
+    state.revision += 1;
+    Ok(true)
+}
+
 async fn version(
     State(app): State<Shared>,
     headers: HeaderMap,
     Json(input): Json<Mode>,
 ) -> Result<Json<Snapshot>, Error> {
-    app.update(&headers, |state| {
-        let deploy = match input.mode.as_str() {
-            "draft" | "save" => false,
-            "deploy" | "publish" | "hot" => true,
-            _ => return Err(invalid("Mode de version invalide")),
-        };
-        if state.versions.len() >= MAX_VERSIONS {
-            return Err(Error(StatusCode::CONFLICT, "Limite des versions atteinte".into()));
-        }
-        state.project.validate(&state.points)?;
-        let id = state.versions.last().map_or(1, |version| version.id + 1);
-        state.versions.push(Version {
-            id,
-            mode: if deploy { "deploy" } else { "draft" }.into(),
-            created_at: now(),
-            project: state.project.clone(),
-        });
-        if deploy {
-            state.active_version = Some(id);
-        }
-        Ok(())
-    }).await
+    app.update(&headers, |state| create_version(state, &input.mode)).await
+}
+
+async fn remove_version(
+    State(app): State<Shared>,
+    Path(id): Path<u64>,
+    headers: HeaderMap,
+) -> Result<Json<Snapshot>, Error> {
+    app.update(&headers, |state| prune_version(state, id)).await
 }
 
 async fn restore(
@@ -521,7 +571,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Snapshot::initial(),
         Err(error) => return Err(error.into()),
     };
+    let address = env::var("SCADA_BIND").unwrap_or_else(|_| "0.0.0.0:8080".into());
+    let listener = tokio::net::TcpListener::bind(&address).await?;
+    let promoted = activate_pending(&mut state)?;
     reset_simulator_on_startup(&mut state)?;
+    if promoted {
+        save(&file, &state)?;
+    }
     let credential = env::var("SCADA_PASSWORD").ok().filter(|password| !password.is_empty()).map(|password| {
         let user = env::var("SCADA_USERNAME").unwrap_or_else(|_| "admin".into());
         format!("{user}:{password}").into_bytes()
@@ -537,12 +593,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/demo/toggle", post(toggle))
         .route("/api/project", put(project))
         .route("/api/versions", post(version))
+        .route("/api/versions/{id}", delete(remove_version))
         .route("/api/versions/{id}/restore", post(restore))
         .layer(DefaultBodyLimit::max(1024 * 1024))
         .fallback_service(ServeDir::new(web))
         .with_state(app);
-    let address = env::var("SCADA_BIND").unwrap_or_else(|_| "0.0.0.0:8080".into());
-    let listener = tokio::net::TcpListener::bind(&address).await?;
     eprintln!("SCADA simulator listening on {}", listener.local_addr()?);
     axum::serve(listener, router).await?;
     Ok(())
@@ -552,6 +607,29 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cold_activation_and_version_prune() {
+        let mut state = Snapshot::initial();
+        assert!(create_version(&mut state, "hot").is_ok());
+        assert!(create_version(&mut state, "cold").is_ok());
+        assert_eq!(state.active_version, Some(1));
+        assert_eq!(state.pending_version, Some(2));
+        assert!(matches!(prune_version(&mut state, 1), Err(Error(StatusCode::CONFLICT, _))));
+        assert!(matches!(prune_version(&mut state, 2), Err(Error(StatusCode::CONFLICT, _))));
+        assert!(activate_pending(&mut state).unwrap());
+        assert_eq!(state.active_version, Some(2));
+        assert_eq!(state.pending_version, None);
+        assert!(create_version(&mut state, "cold").is_ok());
+        assert!(create_version(&mut state, "hot").is_ok());
+        assert!(!activate_pending(&mut state).unwrap());
+        assert!(prune_version(&mut state, 3).is_ok());
+        assert!(create_version(&mut state, "draft").is_ok());
+        assert!(prune_version(&mut state, 5).is_ok());
+        assert!(create_version(&mut state, "draft").is_ok());
+        assert_eq!(state.versions.last().map(|version| version.id), Some(6));
+    }
+
 
     #[test]
     fn startup_uses_published_setpoint_persistence() {

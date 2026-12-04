@@ -11,6 +11,7 @@ Lire ENCYCLOPEDIE.md dans ce dossier pour le périmètre cible. Le dépôt publi
 
 ## Périmètre livré et suite
 
-La démonstration fournit deux pompes simulées, la vue d'exploitation, la table d'instances avec liaisons par nom, un éditeur SVG de primitives, des échanges JSON/CSV, des acquittements, des versions à chaud et un pont MCP stdio. Les droits internes, l'import/export Excel natif, le déploiement à froid, la gestion de rétention par version, les pilotes PLC et les bibliothèques et popups paramétrables restent à implémenter. Prioriser les pilotes et les droits avec une cible de test isolée. Le simulateur seul est exposé au domaine public.
+La démonstration fournit deux pompes simulées, la vue d'exploitation, la table d'instances avec liaisons par nom, un éditeur SVG de primitives, un import SVG à géométries simples, des échanges JSON/CSV, des acquittements, des versions à chaud, une activation au redémarrage, la suppression contrôlée des versions inactives et un pont MCP stdio. Les droits internes, l'import/export Excel natif, les pilotes PLC et les bibliothèques et popups paramétrables restent à implémenter. Prioriser les pilotes et les droits avec une cible de test isolée. Le simulateur seul est exposé au domaine public.
 
 Pour reprendre après le pilote, vérifier le statut du déploiement dans Coolify et l’URL /healthz, puis ouvrir une fiche pompe, changer une consigne depuis deux sessions, essayer un défaut simulé, acquitter et republier après restauration. Le pont MCP se lance avec les instructions du README.
+Stockage JSON mono-instance. Une exploitation privée doit avoir un seul serveur d'écriture par volume, et tester les bascules hors procédé.

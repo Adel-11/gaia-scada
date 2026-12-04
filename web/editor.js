@@ -11,6 +11,113 @@
   const variableHeader = ["nom", "definition_json"];
   const variableName = variable => typeof variable === "string" ? variable : variable?.name ?? variable?.id;
   const formula = /^[\s]*[=+\-@]|^[\t\r\n]/;
+  const svgNumber = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i;
+  const svgGeometry = {
+    rect: ["x", "y", "width", "height"],
+    ellipse: ["cx", "cy", "rx", "ry"],
+    circle: ["cx", "cy", "r"],
+    line: ["x1", "y1", "x2", "y2"],
+    path: ["d"],
+    text: ["x", "y", "font-size", "font-family"],
+  };
+
+  function readSvg(source) {
+    if (/<!DOCTYPE|<!ENTITY|<\?(?!xml\s)/i.test(source)) throw new Error("Le fichier SVG contient une déclaration non prise en charge.");
+    const root = new DOMParser().parseFromString(source, "image/svg+xml").documentElement;
+    if (root.localName !== "svg" || root.namespaceURI !== ns || root.querySelector("parsererror")) {
+      throw new Error("Le fichier SVG est invalide.");
+    }
+
+    function attributes(node, allowed) {
+      for (const attribute of node.attributes) {
+        if (attribute.namespaceURI || !allowed.includes(attribute.name)) {
+          if (node === root && attribute.name === "xmlns" && attribute.value === ns) continue;
+          throw new Error(`Attribut SVG non pris en charge : ${node.localName} / ${attribute.name}.`);
+        }
+      }
+    }
+
+    function measure(value) {
+      const parsed = Number(value);
+      if (!svgNumber.test(value) || !Number.isFinite(parsed) || Math.abs(parsed) > 1_000_000) {
+        throw new Error(`Mesure SVG non prise en charge : ${value}.`);
+      }
+      return parsed;
+    }
+
+    function number(node, name, fallback = 0) {
+      return node.hasAttribute(name) ? measure(node.getAttribute(name).trim().replace(/px$/i, "")) : fallback;
+    }
+
+    function color(node, name, fallback) {
+      const value = (node.getAttribute(name) ?? fallback).trim().toLowerCase();
+      if (value === "none" || validColor(value)) return value;
+      if (/^#[\da-f]{3}$/.test(value)) return "#" + [...value.slice(1)].map(char => char.repeat(2)).join("");
+      if (value === "black") return "#000000";
+      if (value === "white") return "#ffffff";
+      throw new Error(`Couleur SVG non prise en charge : ${value}. Utilisez #RRGGBB ou none.`);
+    }
+
+    attributes(root, ["viewBox", "width", "height", "version"]);
+    const viewBox = root.getAttribute("viewBox");
+    const viewport = viewBox === null
+      ? [0, 0, number(root, "width", dimensions.width), number(root, "height", dimensions.height)]
+      : viewBox.trim().split(/[,\s]+/).map(measure);
+    const [originX, originY, width, height] = viewport;
+    if (viewport.length !== 4 || width <= 0 || height <= 0) throw new Error("Le cadrage SVG est invalide.");
+    const scale = Math.min(dimensions.width / width, dimensions.height / height);
+    const offsetX = (dimensions.width - width * scale) / 2 - originX * scale;
+    const offsetY = (dimensions.height - height * scale) / 2 - originY * scale;
+
+    const shapes = [];
+    for (const node of root.children) {
+      const kind = node.localName;
+      if (node.namespaceURI !== ns || node.children.length) throw new Error(`Élément SVG non pris en charge : ${kind}.`);
+      if (kind === "title" || kind === "desc") { attributes(node, []); continue; }
+      if (!Object.hasOwn(svgGeometry, kind)) throw new Error(`Élément SVG non pris en charge : ${kind}.`);
+      attributes(node, [...svgGeometry[kind], "id", "fill", "stroke", "stroke-width"]);
+      if (shapes.length >= 250) throw new Error("Le fichier SVG contient plus de 250 formes.");
+
+      const n = (field, fallback) => number(node, field, fallback);
+      const type = kind === "circle" ? "ellipse" : kind;
+      const shape = {
+        id: shapeId(), type, x: 0, y: 0, w: 1, h: 1, text: "", binding: "",
+        fill: color(node, "fill", kind === "line" ? "none" : "black"),
+        stroke: color(node, "stroke", "none"), strokeWidth: n("stroke-width", 1) * (type === "path" ? 1 : scale),
+      };
+      if (shape.strokeWidth < 0) throw new Error("L’épaisseur du contour SVG est invalide.");
+      if (kind === "rect") Object.assign(shape, { x: n("x"), y: n("y"), w: n("width"), h: n("height") });
+      if (type === "ellipse") {
+        const rx = n(kind === "circle" ? "r" : "rx");
+        const ry = n(kind === "circle" ? "r" : "ry");
+        Object.assign(shape, { x: n("cx") - rx, y: n("cy") - ry, w: rx * 2, h: ry * 2 });
+      }
+      if (type === "line") Object.assign(shape, { x: n("x1"), y: n("y1"), w: n("x2") - n("x1"), h: n("y2") - n("y1") });
+      if (type === "path") {
+        const d = node.getAttribute("d") ?? "";
+        if (!safePath(d) || !/^\s*[mM]/.test(d)) throw new Error("Le tracé SVG est invalide ou trop long.");
+        Object.assign(shape, { d, pathScale: scale });
+      }
+      if (type === "text") {
+        const text = node.textContent.replace(/\s+/g, " ").trim();
+        const family = node.getAttribute("font-family") ?? "sans-serif";
+        const fontSize = n("font-size", 16) * scale;
+        if (text.length > 200 || family !== "sans-serif" || fontSize <= 0) throw new Error("Le texte SVG dépasse la limite ou utilise une police non prise en charge.");
+        Object.assign(shape, { x: n("x"), y: n("y"), text, fontSize, textBaseline: "alphabetic" });
+      }
+      if (type !== "line" && (shape.w <= 0 || shape.h <= 0)) throw new Error(`Dimensions SVG invalides : ${kind}.`);
+      shape.x = shape.x * scale + offsetX;
+      shape.y = shape.y * scale + offsetY;
+      shape.w *= scale;
+      shape.h *= scale;
+      if ([shape.x, shape.y, shape.w, shape.h, shape.fontSize ?? 0].some(value => !Number.isFinite(value) || Math.abs(value) > 5000)) {
+        throw new Error("La forme SVG dépasse les dimensions prises en charge.");
+      }
+      shapes.push(shape);
+    }
+    if (!shapes.length) throw new Error("Le fichier SVG ne contient aucune forme éditable.");
+    return shapes;
+  }
 
   function writeCsv(header, rows) {
     const quote = value => {
@@ -71,7 +178,8 @@
   const fields = [
     ["x", "Position X", "number"], ["y", "Position Y", "number"],
     ["w", "Largeur", "number"], ["h", "Hauteur", "number"],
-    ["fill", "Remplissage", "color"], ["stroke", "Contour", "color"],
+    ["fill", "Remplissage", "paint"], ["stroke", "Contour", "paint"],
+    ["strokeWidth", "Épaisseur du contour", "number"], ["fontSize", "Taille du texte", "number", "text"],
     ["text", "Texte", "text", "text"], ["d", "Tracé SVG", "text", "path"],
   ];
 
@@ -168,20 +276,21 @@
     function preview(shape) {
       const x = numeric(shape.x, 0);
       const y = numeric(shape.y, 0);
-      const w = Math.max(1, numeric(shape.w, 100));
-      const h = Math.max(1, numeric(shape.h, 55));
+      const w = numeric(shape.w, 100);
+      const h = numeric(shape.h, 55);
       const attrs = {
-        fill: validColor(shape.fill) ? shape.fill : "#24656a",
-        stroke: validColor(shape.stroke) ? shape.stroke : "#64c7c2",
-        "stroke-width": 2,
+        fill: shape.fill === "none" || validColor(shape.fill) ? shape.fill : "#24656a",
+        stroke: shape.stroke === "none" || validColor(shape.stroke) ? shape.stroke : "#64c7c2",
+        "stroke-width": numeric(shape.strokeWidth, shape.type === "line" ? 4 : shape.type === "text" ? 0 : 2),
       };
       switch (shape.type) {
-        case "rect": return svg("rect", { ...attrs, x, y, width: w, height: h });
-        case "ellipse": return svg("ellipse", { ...attrs, cx: x+w/2, cy: y+h/2, rx: w/2, ry: h/2 });
-        case "line": return svg("line", { ...attrs, x1: x, y1: y, x2: x+w, y2: y+h, "stroke-width": 4 });
-        case "path": return svg("path", { ...attrs, d: safePath(shape.d) ? shape.d : "", transform: `translate(${x} ${y})` });
+        case "rect": return svg("rect", { ...attrs, x, y, width: Math.max(0, w), height: Math.max(0, h) });
+        case "ellipse": return svg("ellipse", { ...attrs, cx: x+w/2, cy: y+h/2, rx: Math.abs(w/2), ry: Math.abs(h/2) });
+        case "line": return svg("line", { ...attrs, x1: x, y1: y, x2: x+w, y2: y+h });
+        case "path": return svg("path", { ...attrs, d: safePath(shape.d) ? shape.d : "", transform: `translate(${x} ${y}) scale(${numeric(shape.pathScale, 1)})` });
         case "text": {
-          const node = svg("text", { ...attrs, x, y: y+h/2, "dominant-baseline": "middle", "font-size": 20, "stroke-width": 0 });
+          const imported = shape.textBaseline === "alphabetic";
+          const node = svg("text", { ...attrs, x, y: imported ? y : y+h/2, "dominant-baseline": imported ? "alphabetic" : "middle", "font-family": "sans-serif", "font-size": numeric(shape.fontSize, 20) });
           node.textContent = shape.text ?? "";
           return node;
         }
@@ -281,11 +390,13 @@
         for (const [key, label, type, requiredType] of fields) {
           if (requiredType && requiredType !== shape.type) continue;
           const input = element("input");
-          input.type = type;
-          input.value = shape[key] ?? (type === "color" ? "#24656a" : "");
+          input.type = type === "paint" ? "text" : type;
+          input.value = shape[key] ?? ({ fill: "#24656a", stroke: "#64c7c2", strokeWidth: shape.type === "line" ? 4 : shape.type === "text" ? 0 : 2, fontSize: 20 }[key] ?? "");
           if (type === "number") {
             input.required = true;
-            input.min = key === "w" || key === "h" ? "1" : "-5000";
+            input.step = "any";
+            const positiveSize = (key === "w" || key === "h") && shape.type !== "line";
+            input.min = positiveSize || key === "fontSize" || key === "strokeWidth" ? "0" : "-5000";
             input.max = "5000";
           }
           input.maxLength = key === "d" ? 2000 : 200;
@@ -293,6 +404,10 @@
             if (!input.reportValidity()) return;
             if (key === "d" && !safePath(input.value)) {
               inform("Le tracé SVG contient des caractères non pris en charge.");
+              return;
+            }
+            if (type === "paint" && input.value !== "none" && !validColor(input.value)) {
+              inform("Saisissez une couleur #RRGGBB ou none.");
               return;
             }
             snapshot();
@@ -393,6 +508,30 @@
     });
     button("Importer JSON", () => fileInput.click());
     tools.append(fileInput);
+
+    const svgInput = element("input");
+    svgInput.type = "file";
+    svgInput.accept = ".svg,image/svg+xml";
+    svgInput.hidden = true;
+    svgInput.addEventListener("change", async () => {
+      const file = svgInput.files[0];
+      svgInput.value = "";
+      if (!file || pending) return;
+      if (file.size > 500_000) { inform("Le fichier SVG dépasse 500 Ko."); return; }
+      try {
+        const shapes = readSvg(await file.text());
+        if (pending || !dialog.open) return;
+        snapshot();
+        project.shapes.push(...shapes);
+        selectedId = shapes[0].id;
+        render();
+        inform(`${shapes.length} forme(s) SVG importée(s).`);
+      } catch (error) {
+        inform(error.message);
+      }
+    });
+    tools.append(svgInput);
+    button("Importer SVG", () => svgInput.click());
 
     function download(filename, content, type) {
       const url = URL.createObjectURL(new Blob([content], { type }));
