@@ -4,6 +4,8 @@
   const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
   const escapeHtml = value => String(value ?? '').replace(/[&<>"']/g, char => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
   let lastVersionList = '';
+  let synopticView = '';
+  let synopticSignature = '';
   let alarmMarkup = '';
   let requestGeneration = 0;
   let connected = false;
@@ -52,10 +54,28 @@
   const canSimulateFault = id => canEdit() && /^(P101|P102)\.Defaut$/.test(bound(id,'fault')) && !!state?.points?.[bound(id,'fault')];
   async function refresh() {
     if (fetching) return;
+    if (window.gaiaAccess?.mode === 'protected' && !window.gaiaAccess.authenticated) {
+      state = null;
+      $('#connection-label').textContent = 'Connexion requise';
+      $('#connection-short').textContent = 'SESSION FERMÉE';
+      lastError = 'connection';
+      notice('Connectez-vous pour accéder aux données de conduite.', true);
+      return;
+    }
     fetching = true;
     const generation = requestGeneration;
     try { const snapshot = await request('/api/state?compact=true', {cache:'no-store'}); connected = true; if (generation === requestGeneration) receive(snapshot); $('#connection-label').textContent = 'Connectée · données en direct'; $('#connection-short').textContent = 'EN DIRECT'; if (lastError === 'connection') { notice(''); lastError = ''; } }
-    catch { connected = false; refreshDialogStats(); $('#connection-label').textContent = 'Connexion interrompue'; $('#connection-short').textContent = 'HORS LIGNE'; lastError = 'connection'; notice('Connexion à la passerelle interrompue. Nouvelle tentative en cours.', true); }
+    catch (error) { connected = false;
+      if (error.status === 401) {
+        state = null;
+        $('#connection-label').textContent = 'Connexion requise';
+        $('#connection-short').textContent = 'SESSION FERMÉE';
+        lastError = 'connection';
+        notice('Connectez-vous pour accéder aux données de conduite.', true);
+        document.dispatchEvent(new CustomEvent('gaia:session-expired'));
+        return;
+      }
+      refreshDialogStats(); $('#connection-label').textContent = 'Connexion interrompue'; $('#connection-short').textContent = 'HORS LIGNE'; lastError = 'connection'; notice('Connexion à la passerelle interrompue. Nouvelle tentative en cours.', true); }
     finally { fetching = false; }
   }
   function displayQuality(name) { if (!connected) return '<span class="quality-bad">Périmée</span>'; const q = point(name).quality; if (!state?.points?.[name]) return '<span class="quality-bad">Indisponible</span>'; return q && !/^good$/i.test(String(q)) ? `<span class="quality-bad">${escapeHtml(q)}</span>` : 'Bonne'; }
@@ -84,12 +104,40 @@
   }
   function instanceTable() { const instances = (deployedProject() || (state?.active_version == null ? state?.project : null))?.instances || []; if (!instances.length) return ''; return `<div class="instance-list"><span class="section-index">INSTANCES / LIAISONS</span><h3>Objets du projet</h3>${instances.map(instance => `<div><b>${escapeHtml(instance.id)}</b><span>${escapeHtml(instance.type || 'Objet')}</span><small>${escapeHtml(Object.entries(instance.bindings || {}).map(([a,b]) => `${a} → ${b}`).join(' · ') || 'Aucune liaison')}</small></div>`).join('')}</div>`; }
   function renderSynoptic() {
-    const shapes = deployedProject()?.shapes;
+    const project = deployedProject();
+    const choices = [{id:'', name:'Vue principale', shapes:project?.shapes || []}, ...(project?.views || [])]
+      .filter(view => view.shapes.length);
     let box = $('#custom-synoptic');
-    if (!Array.isArray(shapes) || !shapes.length) { if (box) box.remove(); return; }
+    if (!choices.length) { if (box) box.remove(); synopticSignature = ''; return; }
+    const active = choices.find(view => view.id === synopticView) || choices[0];
+    synopticView = active.id;
+    const {shapes} = active;
+    const signature = JSON.stringify([state.active_version, choices.map(view => [view.id,view.name]),
+      active.id, shapes.map(shape => shape.binding ? value(shape.binding, null) : null)]);
+    if (signature === synopticSignature && box) return;
+    synopticSignature = signature;
     if (!box) { box = document.createElement('section'); box.id = 'custom-synoptic'; box.className = 'custom-synoptic'; $('.process-card').after(box); }
     const svg = 'http://www.w3.org/2000/svg'; box.replaceChildren();
     const heading = document.createElement('div'); heading.className = 'custom-heading'; heading.innerHTML = '<div><span class="section-index">VUE PERSONNALISÉE</span><h2>Synoptique du projet</h2></div><span class="section-caption">DESSIN ENREGISTRÉ</span>'; box.append(heading);
+    if (choices.length > 1) {
+      const switcher = document.createElement('select');
+      switcher.setAttribute('aria-label', 'Vue publiée');
+      for (const choice of choices) {
+        const option = document.createElement('option');
+        option.value = choice.id;
+        option.textContent = choice.name;
+        switcher.append(option);
+      }
+      switcher.value = active.id;
+      switcher.addEventListener('change', () => {
+        synopticView = switcher.value;
+        renderSynoptic();
+        box.querySelector('select')?.focus();
+      });
+      heading.append(switcher);
+    } else {
+      heading.querySelector('h2').textContent = active.name;
+    }
     const canvas = document.createElementNS(svg, 'svg'); canvas.setAttribute('viewBox','0 0 960 540'); canvas.setAttribute('role','img'); canvas.setAttribute('aria-label','Synoptique personnalisé');
     for (const shape of shapes) {
       if (!['rect', 'ellipse', 'line', 'text', 'path'].includes(shape.type)) continue;
@@ -202,7 +250,7 @@
   document.addEventListener('click', async e => { const deletion=e.target.closest('[data-delete-version]'); if(deletion){await deleteVersion(deletion.dataset.deleteVersion);return;} if(e.target.closest('#publish-cold')){await stageCold();return;} const version=e.target.closest('[data-restore], #publish-version'); if(version){await changeVersion(version.dataset.restore);return;} const nav=e.target.closest('[data-page], [data-goto]'); if(nav){navigate(nav.dataset.page || nav.dataset.goto);return;} const pump=e.target.closest('[data-pump]'); if(pump){showPump(pump.dataset.pump);return;} const ack=e.target.closest('[data-ack]'); if(ack && canOperate()){try{await post('/api/alarms/ack',{id:ack.dataset.ack});await refresh();}catch(err){notice(err.message,true);}return;} const cmd=e.target.closest('[data-command]'); if(cmd && selectedPump && bindingSignature(selectedPump) === dialogMapping && writable(selectedPump,'run') && cmd.dataset.command === bound(selectedPump,'run')){await command(cmd.dataset.command,cmd.dataset.value==='true',point(cmd.dataset.command).revision);return;} const demo=e.target.closest('[data-demo]'); if(demo && selectedPump && canSimulateFault(selectedPump) && demo.dataset.demo === bound(selectedPump,'fault')){try{await post('/api/demo/toggle',{name:demo.dataset.demo});await refresh();renderDialog('État de démonstration mis à jour.');}catch(err){$('.dialog-message').textContent=err.message;}} });
   document.addEventListener('submit',e=>{if(e.target.id==='setpoint-form'){e.preventDefault();if (selectedPump && writable(selectedPump,'setpoint') && bindingSignature(selectedPump) === dialogMapping) command(bound(selectedPump,'setpoint'),Number($('#setpoint-input').value),dialogRevision);}});
   $('#dialog-close').addEventListener('click',()=>$('#pump-dialog').close()); $('#pump-dialog').addEventListener('close',()=>{selectedPump=null;});
-  $('#role').addEventListener('change',()=>{render();if(selectedPump)renderDialog();}); document.addEventListener('gaia:access',()=>{render();if(selectedPump)renderDialog();});
+  $('#role').addEventListener('change',()=>{render();if(selectedPump)renderDialog();}); document.addEventListener('gaia:access',()=>{render();if(selectedPump)renderDialog();refresh();});
   $('#editor-open').addEventListener('click',()=>{if(!canEdit())return;if(typeof window.openEditor==='function')window.openEditor(state,()=>refresh());else notice('L’éditeur est momentanément indisponible.',true);});
   function updateClock(){const now=new Date();$('#clock').textContent=now.toLocaleTimeString('fr-FR');$('#date').textContent=now.toLocaleDateString('fr-FR',{weekday:'long',day:'numeric',month:'long',year:'numeric'});} updateClock();setInterval(updateClock,1000); refresh();setInterval(refresh,1000);
 })();

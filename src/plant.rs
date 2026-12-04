@@ -1,4 +1,4 @@
-use super::{change_point, now, Error, Point, Shared};
+use super::{change_point, now, Error, Point, Role, Shared};
 use axum::{
     extract::{Query, State},
     http::{header, HeaderMap, StatusCode},
@@ -172,7 +172,7 @@ pub(super) struct HistoryQuery { name: String, limit: Option<usize> }
 pub(super) async fn history(
     State(app): State<Shared>, headers: HeaderMap, Query(query): Query<HistoryQuery>,
 ) -> Result<impl IntoResponse, Error> {
-    app.authorize(&headers)?;
+    app.authorize(&headers, Role::Viewer).await?;
     if !TRENDS.contains(&query.name.as_str()) {
         return Err(Error(StatusCode::NOT_FOUND, "Variable non historisée".into()));
     }
@@ -184,7 +184,7 @@ pub(super) async fn history(
 pub(super) async fn gateway(
     State(app): State<Shared>, headers: HeaderMap,
 ) -> Result<impl IntoResponse, Error> {
-    app.authorize(&headers)?;
+    app.authorize(&headers, Role::Engineer).await?;
     let state = app.current.lock().await;
     let uptime = app.started.elapsed();
     Ok(([(header::CACHE_CONTROL, "no-store")], Json(json!({

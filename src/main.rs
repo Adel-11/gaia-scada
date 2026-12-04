@@ -1,4 +1,7 @@
+mod identity;
 mod plant;
+
+use identity::{Identity, IdentityError, Principal, Role};
 
 use axum::{
     extract::{DefaultBodyLimit, Path, Query, State},
@@ -7,18 +10,16 @@ use axum::{
     routing::{delete, get, post, put},
     Json, Router,
 };
-use base64::{engine::general_purpose::STANDARD, Engine};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     env, fs,
     io::{self, Write},
     path::{Path as FsPath, PathBuf},
     sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
-use subtle::ConstantTimeEq;
 use tokio::sync::Mutex;
 use tower_http::services::ServeDir;
 
@@ -60,6 +61,7 @@ struct ProjectView {
 
 const STARTUP_SETPOINT: f64 = 5.0;
 const MAX_ALARMS: usize = 256;
+const MAX_JOURNAL: usize = 512;
 const MAX_VERSIONS: usize = 32;
 const MAX_PROJECT_BYTES: usize = 128 * 1024;
 const MAX_PROJECT_ITEMS: usize = 256;
@@ -162,6 +164,15 @@ struct Version {
 }
 
 #[derive(Clone, Serialize, Deserialize)]
+struct JournalEntry {
+    at: u64,
+    actor: String,
+    action: String,
+    target: String,
+    revision: u64,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
 struct Snapshot {
     #[serde(default)]
     revision: u64,
@@ -174,6 +185,8 @@ struct Snapshot {
     pending_version: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     next_version_id: Option<u64>,
+    #[serde(default)]
+    journal: VecDeque<JournalEntry>,
 }
 
 impl Snapshot {
@@ -214,6 +227,7 @@ impl Snapshot {
             active_version: None,
             pending_version: None,
             next_version_id: None,
+            journal: VecDeque::new(),
         }
     }
 }
@@ -223,7 +237,7 @@ type Shared = Arc<App>;
 struct App {
     current: Mutex<Snapshot>,
     file: PathBuf,
-    credential: Option<Vec<u8>>,
+    identity: Identity,
     history: std::sync::Mutex<plant::Historian>,
     started: std::time::Instant,
 }
@@ -232,53 +246,77 @@ struct Error(StatusCode, String);
 
 impl IntoResponse for Error {
     fn into_response(self) -> Response {
-        let mut response = (self.0, Json(json!({ "error": self.1 }))).into_response();
-        if self.0 == StatusCode::UNAUTHORIZED {
-            response.headers_mut().insert(
-                header::WWW_AUTHENTICATE,
-                header::HeaderValue::from_static("Basic realm=\"SCADA simulator\", charset=\"UTF-8\""),
-            );
-        }
-        response
+        ([(header::CACHE_CONTROL, "no-store")], (self.0, Json(json!({ "error": self.1 })))).into_response()
     }
 }
 
+impl From<IdentityError> for Error {
+    fn from(error: IdentityError) -> Self { Self(error.0, error.1.into()) }
+}
+
 impl App {
-    fn authorize(&self, headers: &HeaderMap) -> Result<(), Error> {
-        if let Some(expected) = &self.credential {
-            let received = headers
-                .get(header::AUTHORIZATION)
-                .and_then(|value| value.to_str().ok())
-                .and_then(|value| value.split_once(' '))
-                .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("basic"))
-                .and_then(|(_, value)| STANDARD.decode(value).ok());
-            if !received.is_some_and(|value| value.as_slice().ct_eq(expected).into()) {
-                return Err(Error(StatusCode::UNAUTHORIZED, "Authentification requise".into()));
-            }
-        }
+    async fn authorize(&self, headers: &HeaderMap, role: Role) -> Result<Principal, Error> {
         if headers.get("sec-fetch-site").is_some_and(|site| site == "cross-site") {
             return Err(Error(StatusCode::FORBIDDEN, "Origine non autorisée".into()));
         }
-        Ok(())
+        Ok(self.identity.require(headers, role).await?)
     }
 
     async fn update(
         &self,
         headers: &HeaderMap,
+        role: Role,
+        action: &str,
+        target: &str,
         change: impl FnOnce(&mut Snapshot) -> Result<(), Error>,
-    ) -> Result<Json<Snapshot>, Error> {
-        self.authorize(headers)?;
+    ) -> Result<Json<Value>, Error> {
+        let principal = self.authorize(headers, role).await?;
         let mut current = self.current.lock().await;
         let mut candidate = current.clone();
         change(&mut candidate)?;
         candidate.revision += 1;
+        candidate.journal.push_back(JournalEntry {
+            at: now(),
+            actor: principal.username,
+            action: action.into(),
+            target: target.into(),
+            revision: candidate.revision,
+        });
+        if candidate.journal.len() > MAX_JOURNAL { candidate.journal.pop_front(); }
         if let Err(error) = save(&self.file, &candidate) {
-            eprintln!("State save failed: {error}");
+            eprintln!("{}", json!({"event":"state_save_failed","error":error.to_string()}));
             return Err(Error(StatusCode::INTERNAL_SERVER_ERROR, "Échec de la sauvegarde".into()));
         }
         *current = candidate;
-        Ok(Json(current.clone()))
+        Ok(Json(public_snapshot(&current, true, principal.role)))
     }
+}
+
+fn public_snapshot(current: &Snapshot, compact: bool, role: Role) -> Value {
+    let mut snapshot = current.clone();
+    snapshot.journal.clear();
+    if role < Role::Engineer {
+        snapshot.versions.retain(|version| Some(version.id) == snapshot.active_version);
+        if let Some(active) = snapshot.versions.first() {
+            snapshot.project = active.project.clone();
+        } else {
+            snapshot.project = Snapshot::initial().project;
+        }
+        snapshot.pending_version = None;
+    }
+    if compact {
+        for version in &mut snapshot.versions {
+            if Some(version.id) != snapshot.active_version {
+                version.project.shapes.clear();
+                version.project.instances.clear();
+                version.project.variables.clear();
+                version.project.views.clear();
+            }
+        }
+    }
+    let mut wire = serde_json::to_value(snapshot).expect("snapshot serializes");
+    wire.as_object_mut().expect("snapshot is an object").remove("journal");
+    wire
 }
 
 fn save(path: &FsPath, state: &Snapshot) -> io::Result<()> {
@@ -323,20 +361,27 @@ struct StateQuery {
 
 async fn read_state(
     State(app): State<Shared>,
+    headers: HeaderMap,
     Query(query): Query<StateQuery>,
-) -> impl IntoResponse {
-    let mut snapshot = app.current.lock().await.clone();
-    if query.compact {
-        for version in &mut snapshot.versions {
-            if Some(version.id) != snapshot.active_version {
-                version.project.shapes.clear();
-                version.project.instances.clear();
-                version.project.variables.clear();
-                version.project.views.clear();
-            }
-        }
-    }
-    ([(header::CACHE_CONTROL, "no-store")], Json(snapshot))
+) -> Result<impl IntoResponse, Error> {
+    let principal = app.authorize(&headers, Role::Viewer).await?;
+    let state = app.current.lock().await;
+    Ok(([(header::CACHE_CONTROL, "no-store")], Json(public_snapshot(&state, query.compact, principal.role))))
+}
+
+#[derive(Deserialize)]
+struct JournalQuery { limit: Option<usize> }
+
+async fn journal(
+    State(app): State<Shared>,
+    headers: HeaderMap,
+    Query(query): Query<JournalQuery>,
+) -> Result<impl IntoResponse, Error> {
+    app.authorize(&headers, Role::Engineer).await?;
+    let state = app.current.lock().await;
+    let limit = query.limit.unwrap_or(40).clamp(1, MAX_JOURNAL);
+    let events: Vec<_> = state.journal.iter().rev().take(limit).collect();
+    Ok(([(header::CACHE_CONTROL, "no-store")], Json(json!({"events": events}))))
 }
 
 #[derive(Deserialize)]
@@ -350,8 +395,8 @@ async fn command(
     State(app): State<Shared>,
     headers: HeaderMap,
     Json(input): Json<Command>,
-) -> Result<Json<Snapshot>, Error> {
-    app.update(&headers, |state| {
+) -> Result<Json<Value>, Error> {
+    app.update(&headers, Role::Operator, "Commande", &input.name.clone(), |state| {
         let (unit, field) = input.name.split_once('.').ok_or_else(|| invalid("Variable invalide"))?;
         let point = state.points.get(&input.name).ok_or_else(|| missing("Variable inconnue"))?;
         if !point.writable {
@@ -384,8 +429,8 @@ async fn toggle(
     State(app): State<Shared>,
     headers: HeaderMap,
     Json(input): Json<Named>,
-) -> Result<Json<Snapshot>, Error> {
-    app.update(&headers, |state| {
+) -> Result<Json<Value>, Error> {
+    app.update(&headers, Role::Engineer, "Simulation de défaut", &input.name, |state| {
         let unit = input.name.split('.').next().unwrap_or_default();
         let name = format!("{unit}.Defaut");
         let point = state.points.get_mut(&name).ok_or_else(|| missing("Équipement inconnu"))?;
@@ -424,8 +469,8 @@ async fn acknowledge(
     State(app): State<Shared>,
     headers: HeaderMap,
     Json(input): Json<AlarmId>,
-) -> Result<Json<Snapshot>, Error> {
-    app.update(&headers, |state| {
+) -> Result<Json<Value>, Error> {
+    app.update(&headers, Role::Operator, "Acquittement", &input.id, |state| {
         let alarm = state.alarms.iter_mut().find(|alarm| alarm.id == input.id)
             .ok_or_else(|| missing("Alarme inconnue"))?;
         alarm.acknowledged = true;
@@ -437,8 +482,8 @@ async fn project(
     State(app): State<Shared>,
     headers: HeaderMap,
     Json(input): Json<Project>,
-) -> Result<Json<Snapshot>, Error> {
-    app.update(&headers, |state| {
+) -> Result<Json<Value>, Error> {
+    app.update(&headers, Role::Engineer, "Enregistrement du brouillon", "Projet", |state| {
         input.validate(&state.points)?;
         state.project = input;
         Ok(())
@@ -511,24 +556,24 @@ async fn version(
     State(app): State<Shared>,
     headers: HeaderMap,
     Json(input): Json<Mode>,
-) -> Result<Json<Snapshot>, Error> {
-    app.update(&headers, |state| create_version(state, &input.mode)).await
+) -> Result<Json<Value>, Error> {
+    app.update(&headers, Role::Engineer, "Création de version", &input.mode, |state| create_version(state, &input.mode)).await
 }
 
 async fn remove_version(
     State(app): State<Shared>,
     Path(id): Path<u64>,
     headers: HeaderMap,
-) -> Result<Json<Snapshot>, Error> {
-    app.update(&headers, |state| prune_version(state, id)).await
+) -> Result<Json<Value>, Error> {
+    app.update(&headers, Role::Engineer, "Suppression de version", &id.to_string(), |state| prune_version(state, id)).await
 }
 
 async fn restore(
     State(app): State<Shared>,
     Path(id): Path<u64>,
     headers: HeaderMap,
-) -> Result<Json<Snapshot>, Error> {
-    app.update(&headers, |state| {
+) -> Result<Json<Value>, Error> {
+    app.update(&headers, Role::Engineer, "Restauration au brouillon", &id.to_string(), |state| {
         let version = state.versions.iter().find(|version| version.id == id)
             .ok_or_else(|| missing("Version inconnue"))?;
         state.project = version.project.clone();
@@ -624,13 +669,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if promoted {
         save(&file, &state)?;
     }
-    let credential = env::var("SCADA_PASSWORD").ok().filter(|password| !password.is_empty()).map(|password| {
-        let user = env::var("SCADA_USERNAME").unwrap_or_else(|_| "admin".into());
-        format!("{user}:{password}").into_bytes()
-    });
+    let identity = Identity::load(file.parent().filter(|path| !path.as_os_str().is_empty()).unwrap_or(FsPath::new(".")))?;
     let history = std::sync::Mutex::new(plant::Historian::load(file.with_file_name("history.jsonl")));
     let app = Arc::new(App {
-        current: Mutex::new(state), file, credential, history, started: plant::clock(),
+        current: Mutex::new(state), file, identity: identity.clone(), history, started: plant::clock(),
     });
     tokio::spawn(simulate(app.clone()));
     let web = env::var("SCADA_WEB_DIR").unwrap_or_else(|_| "web".into());
@@ -639,6 +681,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/state", get(read_state))
         .route("/api/history", get(plant::history))
         .route("/api/gateway", get(plant::gateway))
+        .route("/api/journal", get(journal))
         .route("/api/command", post(command))
         .route("/api/alarms/ack", post(acknowledge))
         .route("/api/demo/toggle", post(toggle))
@@ -648,7 +691,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/versions/{id}/restore", post(restore))
         .layer(DefaultBodyLimit::max(1024 * 1024))
         .fallback_service(ServeDir::new(web))
-        .with_state(app);
+        .with_state(app)
+        .merge(identity::router().with_state(identity));
     eprintln!("SCADA simulator listening on {}", listener.local_addr()?);
     axum::serve(listener, router).await?;
     Ok(())

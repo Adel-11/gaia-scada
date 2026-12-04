@@ -1,0 +1,15 @@
+.gaia-session-button{border:1px solid #a8c0b5;padding:6px 12px;background:#f6faf7;color:#24443b;font-weight:650}
+.gaia-session-button[hidden],.role-label[hidden]{display:none}
+.gaia-access{width:min(520px,94vw);max-height:90dvh;overflow:auto;color:#203a34;background:#f4f8f5;border:1px solid #a3bfb1;padding:20px}
+.gaia-access::backdrop{background:#142b2acc}
+.gaia-access header{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.gaia-access h2{margin:0;font-size:19px}
+.gaia-access form{display:grid;gap:9px;margin:12px 0}
+.gaia-access label{display:grid;gap:4px;font-size:12px}
+.gaia-access :is(input,select,button){color:#213c34;background:#fff;border:1px solid #a8c0b5;padding:7px;font:inherit}
+.gaia-access button{background:#dceee4;cursor:pointer}
+.gaia-access button:disabled{opacity:.65}
+.gaia-access [role="status"]{color:#8b442d}
+.gaia-account-list form{grid-template-columns:1fr 1fr auto auto;align-items:end;border-bottom:1px solid #c5d7cd;padding-bottom:6px}
+.gaia-locked :is(.page,.alarm-ribbon){visibility:hidden}
+.custom-heading select{max-width:min(65vw,240px);border:1px solid #a5bab0;background:#f5faf6;color:#29493f;padding:6px}

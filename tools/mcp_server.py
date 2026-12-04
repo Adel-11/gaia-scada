@@ -9,6 +9,7 @@ from mcp.server.fastmcp import FastMCP
 
 mcp = FastMCP("Gaia SCADA")
 PROJECT_COLLECTIONS = ("shapes", "instances", "variables")
+session_cookie = None
 
 
 def api(method, path, **kwargs):
@@ -22,9 +23,15 @@ def api(method, path, **kwargs):
     if parsed.username or parsed.password or parsed.query or parsed.fragment:
         raise ValueError("SCADA_URL doit contenir uniquement l'adresse du serveur.")
     password = os.environ.get("SCADA_PASSWORD")
-    auth = (os.environ.get("SCADA_USERNAME", "admin"), password) if password else None
-    with httpx.Client(base_url=url, auth=auth, timeout=15, follow_redirects=False) as client:
-        response = client.request(method, path, **kwargs)
+    global session_cookie
+    with httpx.Client(base_url=url, timeout=15, follow_redirects=False) as client:
+        if password and session_cookie is None:
+            session_cookie = login(client, password)
+        headers = {"Cookie": f"scada_session={session_cookie}"} if session_cookie else {}
+        response = client.request(method, path, headers=headers, **kwargs)
+        if response.status_code == 401 and session_cookie:
+            session_cookie = login(client, password)
+            response = client.request(method, path, headers={"Cookie": f"scada_session={session_cookie}"}, **kwargs)
     if not response.is_success:
         try:
             details = response.json().get("error", "")
@@ -32,6 +39,14 @@ def api(method, path, **kwargs):
             details = ""
         raise RuntimeError(f"Gaia SCADA HTTP {response.status_code}. {details}")
     return response.json()
+
+
+def login(client, password):
+    response = client.post("/api/auth/login", json={"username": os.environ.get("SCADA_USERNAME", "admin"), "password": password})
+    cookie = response.cookies.get("scada_session")
+    if not response.is_success or not cookie:
+        raise RuntimeError(f"Connexion à Gaia refusée (HTTP {response.status_code}).")
+    return cookie
 
 
 def need_write():
