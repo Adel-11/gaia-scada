@@ -545,3 +545,32 @@ pub(crate) fn router() -> Router<Identity> {
         .route("/api/auth/password", post(change_password))
         .layer(DefaultBodyLimit::max(8192))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::{body::Body, http::Request};
+    use tower::ServiceExt;
+
+    #[tokio::test]
+    async fn viewer_can_log_in_but_cannot_manage_accounts() {
+        let folder = tempfile::tempdir().unwrap();
+        let accounts = BTreeMap::from([
+            ("admin".into(), Account {role:Role::Admin, enabled:true, hash:hash_password("admin-test-only").unwrap()}),
+            ("lecteur".into(), Account {role:Role::Viewer, enabled:true, hash:hash_password("lecteur-test-only").unwrap()}),
+        ]);
+        write_accounts(&folder.path().join("accounts.json"), &accounts).unwrap();
+        let identity = Identity::load(folder.path()).unwrap();
+        let app = router().with_state(identity.clone());
+        let login = Request::post("/api/auth/login").header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(r#"{"username":"lecteur","password":"lecteur-test-only"}"#)).unwrap();
+        let response = app.clone().oneshot(login).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let cookie = response.headers()[header::SET_COOKIE].to_str().unwrap().split(';').next().unwrap();
+        let headers = HeaderMap::from_iter([(header::COOKIE, HeaderValue::from_str(cookie).unwrap())]);
+        assert!(identity.require(&headers, Role::Viewer).await.is_ok());
+        assert!(identity.require(&headers, Role::Operator).await.is_err());
+        let list = Request::get("/api/auth/users").header(header::COOKIE, cookie).body(Body::empty()).unwrap();
+        assert_eq!(app.oneshot(list).await.unwrap().status(), StatusCode::FORBIDDEN);
+    }
+}

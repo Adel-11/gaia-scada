@@ -1,4 +1,5 @@
 mod identity;
+mod modbus;
 mod plant;
 
 use identity::{Identity, IdentityError, Principal, Role};
@@ -29,6 +30,8 @@ struct Point {
     revision: u64,
     quality: String,
     writable: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    source: Option<modbus::PointSource>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -203,7 +206,7 @@ impl Snapshot {
             ] {
                 points.insert(
                     format!("{id}.{suffix}"),
-                    Point { value, revision: 0, quality: "good".into(), writable },
+                    Point { value, revision: 0, quality: "good".into(), writable, source: None },
                 );
             }
             instances.push(json!({
@@ -240,6 +243,7 @@ struct App {
     identity: Identity,
     history: std::sync::Mutex<plant::Historian>,
     started: std::time::Instant,
+    devices: std::sync::Mutex<BTreeMap<String, modbus::Status>>,
 }
 
 struct Error(StatusCode, String);
@@ -645,6 +649,7 @@ fn reset_simulator_on_startup(state: &mut Snapshot) -> io::Result<()> {
             revision: 0,
             quality: "good".into(),
             writable: false,
+            source: None,
         });
     }
     if changed {
@@ -664,17 +669,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let address = env::var("SCADA_BIND").unwrap_or_else(|_| "0.0.0.0:8080".into());
     let listener = tokio::net::TcpListener::bind(&address).await?;
     plant::install(&mut state.points);
+    let identity = Identity::load(file.parent().filter(|path| !path.as_os_str().is_empty()).unwrap_or(FsPath::new(".")))?;
+    let modbus_devices = modbus::configure(&mut state.points, identity.protected())?;
     let promoted = activate_pending(&mut state)?;
     reset_simulator_on_startup(&mut state)?;
     if promoted {
         save(&file, &state)?;
     }
-    let identity = Identity::load(file.parent().filter(|path| !path.as_os_str().is_empty()).unwrap_or(FsPath::new(".")))?;
     let history = std::sync::Mutex::new(plant::Historian::load(file.with_file_name("history.jsonl")));
     let app = Arc::new(App {
-        current: Mutex::new(state), file, identity: identity.clone(), history, started: plant::clock(),
+        current: Mutex::new(state), file, identity: identity.clone(), history, started: plant::clock(), devices: Default::default(),
     });
     tokio::spawn(simulate(app.clone()));
+    modbus::start(&app, modbus_devices);
     let web = env::var("SCADA_WEB_DIR").unwrap_or_else(|_| "web".into());
     let router = Router::new()
         .route("/healthz", get(|| async { "ok" }))

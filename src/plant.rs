@@ -111,11 +111,11 @@ impl Historian {
 pub(super) fn install(points: &mut BTreeMap<String, Point>) {
     for (name, start) in CALCULATED {
         points.entry(name.into()).or_insert(Point {
-            value: json!(start), revision: 0, quality: "good".into(), writable: false,
+            value: json!(start), revision: 0, quality: "good".into(), writable: false, source: None,
         });
     }
     points.entry("XV101.Ouverte".into()).or_insert(Point {
-        value: json!(true), revision: 0, quality: "good".into(), writable: true,
+        value: json!(true), revision: 0, quality: "good".into(), writable: true, source: None,
     });
 }
 
@@ -187,19 +187,23 @@ pub(super) async fn gateway(
     app.authorize(&headers, Role::Engineer).await?;
     let state = app.current.lock().await;
     let uptime = app.started.elapsed();
+    let field_devices: Vec<_> = app.devices.lock().unwrap_or_else(|error| error.into_inner()).values().cloned().collect();
+    let mode = if field_devices.is_empty() { "simulation" } else { "supervision Modbus et simulation" };
+    let mut devices = vec![json!({
+        "id": "SIM-01", "name": "Station de transfert",
+        "protocol": "Simulateur", "status": "online", "points": 14, "updated_at": now()
+    })];
+    devices.extend(field_devices.iter().map(|device| json!(device)));
     Ok(([(header::CACHE_CONTROL, "no-store")], Json(json!({
         "service": "Gaia SCADA",
         "release": env!("CARGO_PKG_VERSION"),
         "started_at": now().saturating_sub(uptime.as_millis() as u64),
         "uptime_s": uptime.as_secs(),
         "storage": "JSON + historique circulaire",
-        "mode": "simulation",
+        "mode": mode,
         "points": state.points.len(),
         "active_alarms": state.alarms.iter().filter(|alarm| alarm.active).count(),
-        "devices": [{
-            "id": "SIM-01", "name": "Station de transfert",
-            "protocol": "Simulateur", "status": "online", "points": state.points.len(), "updated_at": now()
-        }],
+        "devices": devices,
         "active_version": state.active_version,
         "pending_version": state.pending_version,
     }))))

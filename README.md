@@ -39,3 +39,22 @@ La station de démonstration donne les niveaux de deux réservoirs, le débit et
 ## Comptes sur une instance privée
 
 Définir SCADA_PASSWORD au premier démarrage pour créer un administrateur. SCADA_USERNAME vaut admin par défaut. Ensuite les comptes et leurs empreintes Argon2 résident dans accounts.json sur le volume. Le mot de passe de démarrage sert à initialiser un volume neuf. Utiliser HTTPS pour les sessions du navigateur. Pour les essais HTTP de boucle locale seulement, SCADA_COOKIE_SECURE=false permet au navigateur d’utiliser le cookie. Les rôles Lecture, Opérateur, Ingénieur et Administrateur sont contrôlés sur le serveur. La démo sans comptes continue de fonctionner avec un profil de simulation et une sélection de profils d’interface.
+
+## Modbus TCP sur une installation privée
+
+Le pilote lit les coils, entrées discrètes, registres holding et input d’automates nommés. Il gère les entiers, les flottants sur deux ou quatre registres, les bits BOOL dans un registre, l’ordre des octets et des mots, et l’échelle avec décalage. En cas de perte de communication, une ancienne mesure devient stale. La passerelle montre également le nombre de points en défaut.
+
+Définir SCADA_MODBUS_CONFIG avec le chemin d’un fichier JSON monté en lecture seule, sur une instance avec comptes activés. Les adresses se règlent dans ce fichier. Les synoptiques gardent leurs liaisons par nom. Le service accepte les adresses privées configurées explicitement. Les adresses de registre sont les offsets du protocole, à partir de zéro.
+
+Exemple de relevé fictif sur boucle locale
+
+    [{
+      "id": "PLC-BANC", "name": "Banc Modbus", "address": "127.0.0.1:502", "unit": 1,
+      "interval_ms": 2000, "timeout_ms": 600,
+      "tags": [
+        {"name":"Banc.Pression", "address":17, "source":"holding", "kind":"f32", "word_swap":true},
+        {"name":"Banc.Autorisation", "address":19, "source":"input", "kind":"bool", "bit":3}
+      ]
+    }]
+
+Le pilote transmet exclusivement des lectures. Sur le site public, SCADA_MODBUS_CONFIG est absent et le poste utilise le simulateur. [Spécifications Modbus](https://www.modbus.org/modbus-specifications)
