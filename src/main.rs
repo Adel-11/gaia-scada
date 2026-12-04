@@ -1,3 +1,5 @@
+mod plant;
+
 use axum::{
     extract::{DefaultBodyLimit, Path, Query, State},
     http::{header, HeaderMap, StatusCode},
@@ -45,6 +47,15 @@ struct Project {
     shapes: Vec<Value>,
     instances: Vec<Value>,
     variables: Vec<Value>,
+    #[serde(default)]
+    views: Vec<ProjectView>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct ProjectView {
+    id: String,
+    name: String,
+    shapes: Vec<Value>,
 }
 
 const STARTUP_SETPOINT: f64 = 5.0;
@@ -53,6 +64,7 @@ const MAX_VERSIONS: usize = 32;
 const MAX_PROJECT_BYTES: usize = 128 * 1024;
 const MAX_PROJECT_ITEMS: usize = 256;
 const MAX_INSTANCE_BINDINGS: usize = 32;
+const MAX_PROJECT_VIEWS: usize = 16;
 
 fn valid_name(name: &str) -> bool {
     !name.is_empty() && name.len() <= 128 && name.trim() == name
@@ -63,6 +75,7 @@ impl Project {
     fn validate(&self, points: &BTreeMap<String, Point>) -> Result<(), Error> {
         if [self.shapes.len(), self.instances.len(), self.variables.len()]
             .into_iter().any(|count| count > MAX_PROJECT_ITEMS)
+            || self.views.len() > MAX_PROJECT_VIEWS
             || serde_json::to_vec(self).map_or(true, |data| data.len() > MAX_PROJECT_BYTES)
         {
             return Err(invalid("Projet trop volumineux"));
@@ -82,8 +95,41 @@ impl Project {
             name.is_empty() || names.contains(name) || points.contains_key(name)
         });
 
+        Self::validate_shapes(&self.shapes, &valid_binding)?;
+        let mut view_ids = BTreeSet::new();
+        for view in &self.views {
+            if !valid_name(&view.id) || !valid_name(&view.name) || !view_ids.insert(&view.id) {
+                return Err(invalid("Identifiant ou libellé de vue invalide"));
+            }
+            Self::validate_shapes(&view.shapes, &valid_binding)?;
+        }
+
+        let mut instance_ids = BTreeSet::new();
+        for instance in &self.instances {
+            let id = instance.get("id").and_then(Value::as_str)
+                .filter(|name| valid_name(name))
+                .ok_or_else(|| invalid("Identifiant d’instance invalide"))?;
+            let bindings = instance.get("bindings").and_then(Value::as_object)
+                .ok_or_else(|| invalid("Liaisons d’instance invalides"))?;
+            if !instance_ids.insert(id)
+                || !instance.get("type").and_then(Value::as_str).is_some_and(valid_name)
+                || bindings.len() > MAX_INSTANCE_BINDINGS
+                || bindings.iter().any(|(name, binding)| !valid_name(name) || !valid_binding(binding))
+            {
+                return Err(invalid("Instance ou liaison invalide"));
+            }
+        }
+        Ok(())
+    }
+    fn validate_shapes(
+        shapes: &[Value],
+        valid_binding: &impl Fn(&Value) -> bool,
+    ) -> Result<(), Error> {
+        if shapes.len() > MAX_PROJECT_ITEMS {
+            return Err(invalid("Vue trop volumineuse"));
+        }
         let mut shape_ids = BTreeSet::new();
-        for shape in &self.shapes {
+        for shape in shapes {
             let id = shape.get("id").and_then(Value::as_str)
                 .filter(|name| valid_name(name))
                 .ok_or_else(|| invalid("Identifiant de forme invalide"))?;
@@ -103,21 +149,6 @@ impl Project {
             }
         }
 
-        let mut instance_ids = BTreeSet::new();
-        for instance in &self.instances {
-            let id = instance.get("id").and_then(Value::as_str)
-                .filter(|name| valid_name(name))
-                .ok_or_else(|| invalid("Identifiant d’instance invalide"))?;
-            let bindings = instance.get("bindings").and_then(Value::as_object)
-                .ok_or_else(|| invalid("Liaisons d’instance invalides"))?;
-            if !instance_ids.insert(id)
-                || !instance.get("type").and_then(Value::as_str).is_some_and(valid_name)
-                || bindings.len() > MAX_INSTANCE_BINDINGS
-                || bindings.iter().any(|(name, binding)| !valid_name(name) || !valid_binding(binding))
-            {
-                return Err(invalid("Instance ou liaison invalide"));
-            }
-        }
         Ok(())
     }
 }
@@ -178,7 +209,7 @@ impl Snapshot {
             revision: 0,
             points,
             alarms: vec![],
-            project: Project { shapes: vec![], instances, variables: vec![] },
+            project: Project { shapes: vec![], instances, variables: vec![], views: vec![] },
             versions: vec![],
             active_version: None,
             pending_version: None,
@@ -193,6 +224,8 @@ struct App {
     current: Mutex<Snapshot>,
     file: PathBuf,
     credential: Option<Vec<u8>>,
+    history: std::sync::Mutex<plant::Historian>,
+    started: std::time::Instant,
 }
 
 struct Error(StatusCode, String);
@@ -299,6 +332,7 @@ async fn read_state(
                 version.project.shapes.clear();
                 version.project.instances.clear();
                 version.project.variables.clear();
+                version.project.views.clear();
             }
         }
     }
@@ -332,6 +366,7 @@ async fn command(
                     return Err(Error(StatusCode::CONFLICT, "Démarrage bloqué par le défaut simulé".into()));
                 }
             }
+            "Ouverte" if unit == "XV101" && input.value.is_boolean() => {}
             "Consigne" if input.value.as_f64().is_some_and(|v| (0.0..=10.0).contains(&v)) => {}
             _ => return Err(invalid("Valeur de commande invalide")),
         }
@@ -503,6 +538,8 @@ async fn restore(
 
 async fn simulate(app: Shared) {
     let mut tick = tokio::time::interval(Duration::from_secs(1));
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut sample_countdown = 0;
     loop {
         tick.tick().await;
         let mut state = app.current.lock().await;
@@ -522,8 +559,16 @@ async fn simulate(app: Shared) {
             let point = state.points.get_mut(&format!("{unit}.Vitesse")).expect("simulated speed point");
             change_point(point, json!((next * 10.0).round()));
         }
+        changed |= plant::advance(&mut state.points);
         if changed {
             state.revision += 1;
+        }
+        drop(state);
+        if sample_countdown == 0 {
+            plant::record(&app).await;
+            sample_countdown = 4;
+        } else {
+            sample_countdown -= 1;
         }
     }
 }
@@ -573,6 +618,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     let address = env::var("SCADA_BIND").unwrap_or_else(|_| "0.0.0.0:8080".into());
     let listener = tokio::net::TcpListener::bind(&address).await?;
+    plant::install(&mut state.points);
     let promoted = activate_pending(&mut state)?;
     reset_simulator_on_startup(&mut state)?;
     if promoted {
@@ -582,12 +628,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let user = env::var("SCADA_USERNAME").unwrap_or_else(|_| "admin".into());
         format!("{user}:{password}").into_bytes()
     });
-    let app = Arc::new(App { current: Mutex::new(state), file, credential });
+    let history = std::sync::Mutex::new(plant::Historian::load(file.with_file_name("history.jsonl")));
+    let app = Arc::new(App {
+        current: Mutex::new(state), file, credential, history, started: plant::clock(),
+    });
     tokio::spawn(simulate(app.clone()));
     let web = env::var("SCADA_WEB_DIR").unwrap_or_else(|_| "web".into());
     let router = Router::new()
         .route("/healthz", get(|| async { "ok" }))
         .route("/api/state", get(read_state))
+        .route("/api/history", get(plant::history))
+        .route("/api/gateway", get(plant::gateway))
         .route("/api/command", post(command))
         .route("/api/alarms/ack", post(acknowledge))
         .route("/api/demo/toggle", post(toggle))
