@@ -1,0 +1,156 @@
+.gaia-editor {
+  color-scheme: dark;
+  width: min(1280px, 96vw);
+  max-height: 94dvh;
+  padding: 0;
+  overflow: auto;
+  color: #dbe7e9;
+  background: #0a161b;
+  border: 1px solid #38525b;
+  border-radius: 8px;
+  box-shadow: 0 24px 100px #000a;
+  font: 14px/1.45 system-ui, sans-serif;
+}
+
+.gaia-editor::backdrop { background: #03090bd9; }
+
+.gaia-ed-header,
+.gaia-ed-tools,
+.gaia-ed-footer,
+.gaia-ed-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.gaia-ed-header,
+.gaia-ed-tools,
+.gaia-ed-footer {
+  padding: 12px 16px;
+  border-bottom: 1px solid #263e47;
+}
+
+.gaia-ed-header { justify-content: space-between; }
+.gaia-ed-header h2 { margin: 0; font-size: 19px; }
+.gaia-ed-tools { background: #101f26; }
+
+.gaia-editor button {
+  padding: 7px 11px;
+  color: inherit;
+  background: #192b33;
+  border: 1px solid #38525b;
+  border-radius: 4px;
+  font: inherit;
+  cursor: pointer;
+}
+
+.gaia-editor button:hover { border-color: #8cceca; }
+.gaia-editor button:disabled { cursor: wait; opacity: .65; }
+
+.gaia-editor button.gaia-ed-primary {
+  color: #0a2020;
+  background: #7ad3c5;
+  border-color: #92e0d3;
+  font-weight: 650;
+}
+
+.gaia-ed-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(230px, 280px);
+  gap: 16px;
+  min-height: min(550px, 68dvh);
+  padding: 16px;
+  align-items: start;
+}
+
+.gaia-ed-canvas {
+  display: block;
+  width: 100%;
+  touch-action: none;
+  background-color: #0c1b21;
+  background-image:
+    linear-gradient(to right, #80b4bc1b 1px, transparent 1px),
+    linear-gradient(to bottom, #80b4bc1b 1px, transparent 1px);
+  background-size: 24px 24px;
+  border: 1px solid #38525b;
+}
+
+.gaia-ed-canvas [data-forme] { cursor: move; }
+
+.gaia-ed-canvas .gaia-ed-selected {
+  stroke: #f5d07a;
+  stroke-width: 3;
+  stroke-dasharray: 7 3;
+  paint-order: stroke;
+}
+
+.gaia-ed-inspector {
+  overflow: auto;
+  max-height: min(550px, 60dvh);
+  padding: 12px;
+  background: #101f26;
+  border: 1px solid #2e4851;
+  border-radius: 4px;
+}
+
+.gaia-ed-inspector h3 {
+  margin: 0 0 10px;
+  color: #a6c4c7;
+  font-size: 13px;
+}
+
+.gaia-ed-inspector h3:not(:first-child) {
+  margin-top: 16px;
+  border-top: 1px solid #2e4851;
+  padding-top: 14px;
+}
+
+.gaia-ed-inspector label {
+  display: grid;
+  gap: 4px;
+  margin-bottom: 8px;
+  color: #b0c6c9;
+  font-size: 12px;
+}
+
+.gaia-ed-inspector :is(input, select) {
+  box-sizing: border-box;
+  min-width: 0;
+  width: 100%;
+  min-height: 32px;
+  padding: 4px 7px;
+  color: #e3eeee;
+  background: #0a161b;
+  border: 1px solid #38525b;
+  border-radius: 4px;
+  font: inherit;
+}
+
+.gaia-ed-inspector summary {
+  padding-block: 6px;
+  cursor: pointer;
+}
+
+.gaia-ed-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  column-gap: 8px;
+}
+
+.gaia-ed-footer {
+  border-top: 1px solid #263e47;
+  border-bottom: 0;
+  justify-content: flex-end;
+}
+
+.gaia-ed-footer p {
+  flex: 1 1 230px;
+  margin: 0;
+  color: #acd8d1;
+}
+
+@media (max-width: 700px) {
+  .gaia-ed-layout { grid-template-columns: minmax(0, 1fr); }
+  .gaia-ed-inspector { max-height: none; }
+}

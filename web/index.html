@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>GAÏA — Poste de conduite</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div class="shell">
+    <aside class="rail">
+      <a class="brand" href="#" aria-label="Gaïa accueil"><span class="brand-mark">G<span>.</span></span><span>GAÏA<small>SUPERVISION</small></span></a>
+      <div class="rail-label">ESPACE DE TRAVAIL</div>
+      <nav aria-label="Navigation principale">
+        <button class="nav active" data-page="overview"><span>◫</span> Vue d’ensemble <i>01</i></button>
+        <button class="nav" data-page="equipment"><span>◈</span> Équipements <i>02</i></button>
+        <button class="nav" data-page="alarms"><span>△</span> Alarmes <i id="nav-alarm-count">00</i></button>
+      </nav>
+      <div class="rail-label tools-label">CONCEPTION</div>
+      <button id="editor-open" class="nav"><span>⌘</span> Éditeur de vues <i>↗</i></button>
+      <div class="rail-bottom"><span class="pulse"></span><div>Passerelle locale<small id="connection-label">Connexion en cours</small></div></div>
+    </aside>
+    <main class="main">
+      <header class="topbar"><div class="breadcrumb">PROJET <span>/</span> STATION DE POMPAGE <span>/</span> <strong id="crumb">VUE D’ENSEMBLE</strong></div><div class="top-actions"><span class="live"><b></b> <span id="connection-short">CONNEXION</span></span><label class="role-label">PROFIL <select id="role"><option value="operateur">Opérateur</option><option value="ingenieur">Ingénieur</option><option value="lecture">Lecture seule</option></select></label><div class="avatar">GA</div></div></header>
+      <div class="content">
+        <section class="page-head"><div><div class="eyebrow"><span></span> STATION 01 / POSTE DE CONDUITE</div><h1 id="page-title">Vue d’ensemble<span>.</span></h1><p id="page-subtitle">Surveillez les équipements et l’état de votre installation.</p></div><div class="head-meta"><span>INSTALLATION LOCALE</span><strong id="clock">--:--:--</strong><small id="date">—</small></div></section>
+        <div id="notice" class="notice" role="status" hidden></div>
+        <section id="overview-page" class="page">
+          <div class="metrics"><article class="metric"><span>ÉQUIPEMENTS</span><strong>02 <small>unités</small></strong><p>Station de pompage</p></article><article class="metric"><span>EN MARCHE</span><strong id="running-count">— <small>/ 02</small></strong><p><b class="status-dot green"></b> Pompes actives</p></article><article class="metric"><span>ALARMES ACTIVES</span><strong id="alarm-count">—</strong><p><b class="status-dot orange"></b> À surveiller</p></article><article class="metric"><span>RÉVISION PROJET</span><strong id="revision">—</strong><p>Données actualisées en continu</p></article></div>
+          <div class="section-heading"><div><span class="section-index">01 / PROCÉDÉ</span><h2>Station de pompage</h2></div><span class="section-caption">SCHÉMA DE PRINCIPE <b>↗</b></span></div>
+          <div class="process-card"><div class="process-top"><div><span class="tag">P&ID SIMPLIFIÉ</span><span class="muted"> Circuit de transfert · eau industrielle</span></div><span class="legend"><i></i> CIRCUIT ACTIF</span></div><div class="process-visual"><div class="vessel"><span>RÉSERVOIR</span><div class="tank"><div></div></div><small>ALIMENTATION</small></div><div class="pipe-horizontal left-pipe"></div><div class="pump-stack"><button class="pump-node" data-pump="P101"><span class="pump-symbol">◉</span><span><b>P-101</b><small>Pompe principale</small></span><em id="node-P101">—</em><span class="node-arrow">↗</span></button><button class="pump-node" data-pump="P102"><span class="pump-symbol">◉</span><span><b>P-102</b><small>Pompe secondaire</small></span><em id="node-P102">—</em><span class="node-arrow">↗</span></button></div><div class="pipe-horizontal right-pipe"></div><div class="destination"><span class="destination-icon">↗</span><b>VERS RÉSEAU</b><small>REFOULEMENT</small></div></div><div class="process-footer"><span><b>●</b> DONNÉES DE DÉMONSTRATION</span><span>SÉLECTIONNEZ UNE POMPE POUR AGIR <b>↗</b></span></div></div>
+          <div class="section-heading compact"><div><span class="section-index">02 / ÉQUIPEMENTS</span><h2>Pompes de transfert</h2></div><button class="text-button" data-goto="equipment">TOUS LES ÉQUIPEMENTS ↗</button></div><div id="pump-cards" class="pump-cards"></div>
+        </section>
+        <section id="equipment-page" class="page" hidden><div class="section-heading"><div><span class="section-index">INVENTAIRE / 02 UNITÉS</span><h2>Équipements de terrain</h2></div><span class="section-caption">STATION 01</span></div><div id="equipment-cards" class="pump-cards"></div><div class="info-panel"><b>Une station, deux équipements.</b><p>Ouvrez une fiche pour consulter les valeurs, lancer une commande ou modifier une consigne.</p></div></section>
+        <section id="alarms-page" class="page" hidden><div class="section-heading"><div><span class="section-index">JOURNAL / TEMPS RÉEL</span><h2>Centre des alarmes</h2></div><span class="section-caption">ÉTAT ACTUEL DE LA STATION</span></div><div id="alarm-table" class="alarm-table"></div></section>
+      </div>
+      <footer class="footer"><span>GAÏA <b>●</b> POSTE DE CONDUITE</span><span>PROTOTYPE LOCAL · DONNÉES SIMULÉES</span><span id="footer-revision">RÉV. —</span></footer>
+    </main>
+  </div>
+  <div id="alarm-ribbon" class="alarm-ribbon"><span class="ribbon-icon">△</span><strong id="ribbon-title">Aucune alarme active</strong><span id="ribbon-detail">L’installation est sous surveillance</span><button data-goto="alarms">VOIR LES ALARMES ↗</button></div>
+  <dialog id="pump-dialog"><div class="dialog-header"><div><span class="section-index">FICHE ÉQUIPEMENT / STATION 01</span><h2 id="dialog-title">Pompe P-101</h2></div><button class="icon-button" id="dialog-close" aria-label="Fermer">×</button></div><p id="dialog-subtitle" class="muted">Commande et surveillance en temps réel.</p><div id="dialog-content"></div></dialog>
+  <script src="editor.js"></script><script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,10 @@
+# Reprise de Gaia SCADA
+
+Lire ENCYCLOPEDIE.md dans ce dossier pour le périmètre cible. Le dépôt public est Adel-11/gaia-scada, branche main. Application Coolify Gaia SCADA dans Gaia Refinery / production sur raspberrypi-gaia. Domaine public scada.gaiarefinery.ca, ingress Cloudflare du tunnel raspberrypi-gaia vers le proxy Coolify, et volume persistant monté dans /data. Préserver les autres routes du tunnel lors d'un changement.
+
+## État du code
+
+- Rust sert le client statique, l'état des points simulés, les commandes, les acquittements et la configuration versionnée.
+- web/app.js contient le poste opérateur, web/editor.js l'édition vectorielle et la liaison par nom de point. Consulter les réponses de /api/state et la validation dans src/main.rs en cas d'évolution de schéma.
+- Les contrôles de version du simulateur se vérifient avec deux clients. La recette de déploiement vérifie ensuite /healthz, /api/state, les fichiers statiques et les interactions principales.
+- Priorités après le prototype : gérer les comptes et les droits côté serveur, enrichir les objets et les vues, valider les imports/exports Excel et CSV, ajouter le MCP authentifié, tester le stockage et les transitions de version, ajouter les pilotes et le diagnostic. Voir la recette et les règles de mise en service dans l'encyclopédie.
