@@ -9,6 +9,7 @@ from mcp.server.fastmcp import FastMCP
 
 mcp = FastMCP("Gaia SCADA")
 PROJECT_COLLECTIONS = ("shapes", "instances", "variables")
+OPTIONAL_COLLECTIONS = ("views", "alarm_rules")
 session_cookie = None
 
 
@@ -77,24 +78,28 @@ def export_project(active: bool = False) -> dict:
 def preview_import(project: dict) -> dict:
     """Comparer les collections à importer au brouillon actuel."""
     check_project(project)
-    existing = export_project()
-    return {
+    snapshot = api("GET", "/api/state")
+    existing = snapshot["project"]
+    collections = {
         name: {
-            "before": len(existing[name]),
-            "after": len(project[name]),
-            "changed": existing[name] != project[name],
+            "before": len(existing.get(name, [])),
+            "after": len(project.get(name, [])),
+            "changed": existing.get(name, []) != project.get(name, []),
         }
-        for name in PROJECT_COLLECTIONS
+        for name in (*PROJECT_COLLECTIONS, *OPTIONAL_COLLECTIONS)
     }
+    return {"project_revision": snapshot["project_revision"], "collections": collections}
 
 
 @mcp.tool()
-def import_draft(project: dict) -> dict:
+def import_draft(project: dict, expected_revision: int | None = None) -> dict:
     """Valider et remplacer le brouillon de configuration."""
     need_write()
     check_project(project)
-    snapshot = api("PUT", "/api/project", json=project)
-    return {"revision": snapshot["revision"], "active_version": snapshot["active_version"]}
+    if expected_revision is None:
+        expected_revision = api("GET", "/api/state")["project_revision"]
+    snapshot = api("PUT", "/api/project", json={"project": project, "expected_revision": expected_revision})
+    return {"revision": snapshot["project_revision"], "active_version": snapshot["active_version"]}
 
 
 @mcp.tool()
@@ -111,10 +116,13 @@ def list_versions() -> dict:
 
 
 @mcp.tool()
-def deploy_hot() -> dict:
+def deploy_hot(expected_revision: int | None = None) -> dict:
     """Créer une version du brouillon et l'activer à chaud."""
     need_write()
-    snapshot = api("POST", "/api/versions", json={"mode": "hot"})
+    body = {"mode": "hot"}
+    if expected_revision is not None:
+        body["expected_revision"] = expected_revision
+    snapshot = api("POST", "/api/versions", json=body)
     return {"active_version": snapshot["active_version"]}
 
 

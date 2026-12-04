@@ -92,7 +92,22 @@
     $('#alarm-ribbon').classList.toggle('has-alarms', active.length > 0);
     $('#ribbon-title').textContent = active.length ? `${active.length} alarme${active.length > 1 ? 's' : ''} active${active.length > 1 ? 's' : ''}` : 'Aucune alarme active';
     $('#ribbon-detail').textContent = active.length ? alarmName(active[0]) : 'L’installation est sous surveillance';
-    const nextAlarmMarkup = active.length ? `<div class="alarm-row header"><span>ÉTAT</span><span>DESCRIPTION</span><span>SOURCE / PRIORITÉ</span><span>ACTION</span></div>${active.map((a,i) => `<div class="alarm-row"><span><b class="status-dot orange"></b>${acknowledged(a) ? 'Acquittée' : 'À acquitter'}</span><strong>${escapeHtml(alarmName(a))}</strong><span>${escapeHtml([a.name, a.priority].filter(Boolean).join(' · ') || 'Station 01')}</span><button data-ack="${escapeHtml(alarmId(a,i))}" ${acknowledged(a) || !canOperate() ? 'disabled' : ''}>${acknowledged(a) ? 'ACQUITTÉE' : 'ACQUITTER'}</button></div>`).join('')}` : '<div class="empty"><strong>Tout est calme.</strong>Aucune alarme active sur cette station.</div>';
+    const severity = {Critique:4, Haute:3, Moyenne:2, Basse:1};
+    const pending = alarms().filter(event => event.active || !acknowledged(event))
+      .sort((a,b) => Number(b.active) - Number(a.active)
+        || (severity[b.priority] || 0) - (severity[a.priority] || 0) || b.at - a.at);
+    const columns = '<div class="alarm-row header"><span>ÉTAT</span><span>DESCRIPTION</span><span>SOURCE / PRIORITÉ</span><span>ACTION</span></div>';
+    const rows = pending.map(event => {
+      const ack = acknowledged(event);
+      const phase = event.active ? 'Active' : 'Terminée';
+      return '<div class="alarm-row"><span><b class="status-dot '
+        + (event.active ? 'orange' : 'green') + '"></b>' + phase
+        + (ack ? ' · acquittée' : ' · à acquitter') + '</span><strong>' + escapeHtml(alarmName(event))
+        + '</strong><span>' + escapeHtml([event.name,event.priority].filter(Boolean).join(' · '))
+        + '</span><button data-ack="' + escapeHtml(alarmId(event)) + '" '
+        + (ack || !canOperate() ? 'disabled' : '') + '>' + (ack ? 'ACQUITTÉE' : 'ACQUITTER') + '</button></div>';
+    }).join('');
+    const nextAlarmMarkup = pending.length ? columns + rows : '<div class="empty">Aucune alarme active ou à acquitter.</div>';
     if (nextAlarmMarkup !== alarmMarkup) {
       alarmMarkup = nextAlarmMarkup;
       $('#alarm-table').innerHTML = alarmMarkup;
@@ -209,14 +224,14 @@
         await post(`/api/versions/${id}/restore`, {});
         notice(`Version ${id} chargée au brouillon. Publie le brouillon pour l’activer.`);
       } else {
-        await post('/api/versions', {mode:'hot'});
+        await post('/api/versions', {mode:'hot', expected_revision:state.project_revision});
         notice(`Version ${state.active_version} activée.`);
       }
     } catch (error) { notice(error.message, true); }
   }
   async function stageCold() {
     if (!canEdit()) return;
-    try { await post('/api/versions', {mode:'cold'}); notice(`Version ${state.pending_version} préparée pour le prochain redémarrage du serveur. La version active reste en service jusque-là.`); }
+    try { await post('/api/versions', {mode:'cold', expected_revision:state.project_revision}); notice(`Version ${state.pending_version} préparée pour le prochain redémarrage du serveur. La version active reste en service jusque-là.`); }
     catch (error) { notice(error.message, true); }
   }
   async function deleteVersion(id) {

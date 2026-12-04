@@ -30,7 +30,41 @@
   }
   function canOperate(){return window.gaiaAccess?.mode === 'protected' ? ['operator','engineer','admin'].includes(window.gaiaAccess.role) : $('#role').value !== 'lecture';}
   function renderValve(message='') { const p=state?.points?.['XV101.Ouverte']; const current=on('XV101.Ouverte'); $('#valve-content').innerHTML=`<p class="muted valve-sub">Surveillance et commande de la vanne de transfert.</p><div class="dialog-stats"><div class="dialog-stat"><span>ÉTAT</span><b>${p ? current?'Ouverte':'Fermée':'Indisponible'}</b></div><div class="dialog-stat"><span>QUALITÉ</span><b>${esc(p?.quality || '—')}</b></div></div><div class="dialog-actions"><button id="valve-command" class="action-button" ${!p?.writable || !canOperate()?'disabled':''}>${current?'FERMER LA VANNE':'OUVRIR LA VANNE'}</button></div><p class="dialog-message" role="status">${esc(message)}</p>`; }
-  async function loadTrend(){const name=$('#trend-select')?.value || 'P101.Pression'; try {const r=await fetch('/api/history?name='+encodeURIComponent(name)+'&limit=120'); if(!r.ok)throw Error('Historique indisponible'); const data=await r.json(); const samples=(data.samples||[]).filter(s=>typeof s.value==='number'&&Number.isFinite(s.value)); const values=samples.map(s=>s.value); const min=Math.min(...values),max=Math.max(...values); const points=samples.map((s,i)=>`${40+i*720/Math.max(samples.length-1,1)},${205-(s.value-min)/(max-min||1)*165}`).join(' '); $('#trend-chart').innerHTML=samples.length?`<svg viewBox="0 0 800 245" role="img" aria-label="Historique de ${esc(name)}"><path d="M40 40H760M40 95H760M40 150H760M40 205H760" stroke="#dbe5df"/><polyline points="${points}" fill="none" stroke="#3585a1" stroke-width="3"/><text x="40" y="230" class="svg-caption">${esc(new Date(samples[0].at).toLocaleTimeString('fr-FR'))}</text><text x="760" y="230" text-anchor="end" class="svg-caption">${esc(new Date(samples.at(-1).at).toLocaleTimeString('fr-FR'))}</text><text x="750" y="30" text-anchor="end" class="svg-caption">MIN ${fmt(min)} / MAX ${fmt(max)}</text></svg>`:'<div class="empty">Aucun échantillon disponible pour ce point.</div>'; }catch(e){$('#trend-chart').innerHTML=`<div class="empty">${esc(e.message)}</div>`;}}
+  async function loadTrend() {
+    const selector = $('#trend-select');
+    const chart = $('#trend-chart');
+    if (!selector || !chart) return;
+    const name = selector.value;
+    try {
+      const response = await fetch('/api/history?name=' + encodeURIComponent(name) + '&limit=120', {cache:'no-store'});
+      if (!response.ok) throw Error('Historique indisponible');
+      const {samples = []} = await response.json();
+      if (selector.value !== name) return;
+      const valid = samples.filter(sample => sample.quality === 'good' && Number.isFinite(sample.value));
+      if (!valid.length) { chart.textContent = 'Aucun échantillon valide pour ce point.'; return; }
+      const values = valid.map(sample => sample.value);
+      const start = samples[0].at;
+      const span = Math.max(samples.at(-1).at - start, 1);
+      const min = Math.min(...values);
+      const max = Math.max(...values);
+      let previous = null;
+      const commands = [];
+      for (const sample of samples) {
+        if (sample.quality !== 'good' || !Number.isFinite(sample.value)) { previous = null; continue; }
+        const x = 42 + (sample.at - start) / span * 716;
+        const y = max === min ? 122.5 : 204 - (sample.value - min) / (max - min) * 164;
+        const connected = previous !== null && sample.at - previous <= 15000;
+        commands.push((connected ? 'L' : 'M') + x + ' ' + y);
+        previous = sample.at;
+      }
+      chart.innerHTML = '<svg viewBox="0 0 800 245" role="img" aria-label="Historique de ' + esc(name)
+        + '"><path d="M42 40H758M42 95H758M42 150H758M42 204H758" stroke="#dbe5df"/><path d="'
+        + commands.join(' ') + '" fill="none" stroke="#3585a1" stroke-width="3"/><text x="42" y="230" class="svg-caption">'
+        + esc(new Date(start).toLocaleTimeString('fr-CA')) + '</text><text x="758" y="230" text-anchor="end" class="svg-caption">'
+        + esc(new Date(samples.at(-1).at).toLocaleTimeString('fr-CA')) + '</text><text x="758" y="26" text-anchor="end" class="svg-caption">MIN '
+        + fmt(min) + ' / MAX ' + fmt(max) + '</text></svg>';
+    } catch (error) { if (selector.value === name) chart.textContent = error.message; }
+  }
   function trendView(){if (!$('#trend-select')) $('#trend-view').innerHTML=`<div class="section-heading"><div><span class="section-index">HISTORIQUE / PROCÉDÉ</span><h2>Tendances</h2></div><label class="trend-label">POINT <select id="trend-select"><option>P101.Pression</option><option>P102.Pression</option><option>T101.Niveau</option><option>T102.Niveau</option><option>F101.Debit</option></select></label></div><div class="trend-card"><div class="detail-head"><span>ÉVOLUTION DES MESURES</span><b>120 DERNIERS ÉCHANTILLONS</b></div><div id="trend-chart"></div></div>`;loadTrend();}
   async function gatewayView(){ $('#gateway-view').innerHTML='<div class="section-heading"><div><span class="section-index">SYSTÈME / COMMUNICATIONS</span><h2>Diagnostic de la passerelle</h2></div></div><div class="empty">Chargement…</div>'; try {const r=await fetch('/api/gateway');if(!r.ok)throw Error(r.status===403?'Diagnostic réservé aux ingénieurs.':'Diagnostic indisponible');const d=await r.json();$('#gateway-view').innerHTML=`<div class="section-heading"><div><span class="section-index">SYSTÈME / COMMUNICATIONS</span><h2>Diagnostic de la passerelle</h2></div><span class="operator-live"><i></i> SERVICE ACCESSIBLE</span></div><div class="gateway-stats">${[['SERVICE',d.service],['VERSION',d.release],['MODE',d.mode],['DURÉE DE SERVICE',`${d.uptime_s ?? '—'} s`],['STOCKAGE',typeof d.storage==='object'?JSON.stringify(d.storage):d.storage],['POINTS',d.points],['ALARMES ACTIVES',d.active_alarms],['VERSION ACTIVE',d.active_version]].map(([a,b])=>`<div><small>${a}</small><strong>${esc(b)}</strong></div>`).join('')}</div><div class="trend-card"><div class="detail-head"><span>ÉQUIPEMENTS CONNECTÉS</span><b>${(d.devices||[]).length} UNITÉS</b></div>${(d.devices||[]).map(x=>`<div class="gateway-row"><strong>${esc(x.name || x.id)}</strong><span>${esc(x.protocol)}</span><span>${esc(x.status)}</span><span>${esc(x.points)} points</span></div>`).join('') || '<div class="empty">Aucun équipement déclaré.</div>'}</div>`;try {const jr=await fetch('/api/journal?limit=40'); if(jr.ok){const j=await jr.json(); const section=document.createElement('div'); section.className='trend-card journal-card'; section.innerHTML=`<div class="detail-head"><span>JOURNAL D’EXPLOITATION</span><b>40 DERNIERS ÉVÉNEMENTS</b></div>${(j.events||[]).map(x=>`<div class="gateway-row"><strong>${esc(x.action)}</strong><span>${esc(x.target)}</span><span>${esc(x.actor)}</span><span>${esc(new Date(x.at).toLocaleString('fr-FR'))}</span></div>`).join('') || '<div class="empty">Aucun événement enregistré.</div>'}`; $('#gateway-view').append(section);}}catch {} }catch(e){$('#gateway-view .empty').textContent=e.message;}}
   window.addEventListener('gaia-state',e=>{state=e.detail.state;render();});window.addEventListener('gaia-page',e=>{page=e.detail;clearInterval(timer);if(page==='trends'){trendView();timer=setInterval(loadTrend,5000);}if(page==='gateway'){gatewayView();timer=setInterval(gatewayView,10000);}});
